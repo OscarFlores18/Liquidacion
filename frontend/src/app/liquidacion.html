@@ -1,0 +1,305 @@
+@if (falta()) {
+  <div class="mf-aviso mf-aviso-error" role="alert">
+    <strong>No se pudo abrir la liquidación.</strong>
+    <p>{{ falta() }} <a class="lq-link" routerLink="/liquidaciones">Volver a la lista</a></p>
+  </div>
+} @else if (!liq()) {
+  <p class="mf-vacio">Cargando…</p>
+}
+
+@if (liq(); as l) { @if (r(); as r) {
+<section class="mf-panel ej-cab">
+  <div class="ej-cab-fila">
+    <div class="ej-cab-info">
+      <h2 class="mf-titulo-pantalla">{{ l.cliente }}</h2>
+      <p class="mf-sub">
+        CUIT {{ l.cuit | cuit }} · <span class="inline-block first-letter:uppercase">{{ l.periodo | periodo }}</span>
+        · <span aria-live="polite">{{ guardando() ? 'Guardando…' : 'Guardado' }}</span>
+      </p>
+    </div>
+    <label class="mf-campo"><span>Vencimiento</span>
+      <input class="mf-input" type="date" [value]="l.vencimiento ?? ''" (change)="cambiar({ vencimiento: $any($event.target).value || null })" /></label>
+    <label class="mf-campo"><span>Fecha de pago</span>
+      <input class="mf-input" type="date" [value]="l.fecha_pago ?? ''" title="Solo si se paga fuera de término: calcula los intereses"
+        (change)="cambiar({ fecha_pago: $any($event.target).value || null })" /></label>
+    <button type="button" class="mf-btn" [disabled]="ocupada() || guardando()" (click)="bajarExcel()">Descargar Excel</button>
+  </div>
+
+  <dl class="ej-kpis">
+    <div class="ej-kpi"><dt>Base imponible</dt><dd>{{ r.base | importe }}</dd>
+      <span class="mf-ayuda">{{ r.ventas.cantidad }} ventas · {{ r.compras.cantidad }} compras</span></div>
+    <div class="ej-kpi"><dt>IIBB a pagar</dt><dd>{{ r.iibb.total.a_pagar | importe }}</dd>
+      <span class="mf-ayuda">Impuesto {{ r.iibb.total.impuesto + r.iibb.total.adicional | importe }}</span></div>
+    <div class="ej-kpi ej-kpi-ok"><dt>IIBB a favor</dt><dd>{{ r.iibb.total.a_favor | importe }}</dd>
+      <span class="mf-ayuda">Pasa al mes siguiente</span></div>
+    @if (r.iva.a_pagar || !(r.iva.saldo_tecnico + r.iva.saldo_libre)) {
+      <div class="ej-kpi lq-kpi-fuerte"><dt>IVA a pagar</dt><dd>{{ r.iva.a_pagar | importe }}</dd>
+        <span class="mf-ayuda">Débito {{ r.iva.debito | importe }} − crédito {{ r.iva.credito | importe }}</span></div>
+    } @else {
+      <div class="ej-kpi ej-kpi-ok"><dt>IVA a favor</dt><dd>{{ r.iva.saldo_tecnico + r.iva.saldo_libre | importe }}</dd>
+        <span class="mf-ayuda">Pasa al mes siguiente</span></div>
+    }
+  </dl>
+
+  <div class="ej-pestanas" role="tablist" aria-label="Partes de la liquidación">
+    @for (p of pestanas(); track p.id) {
+      <button type="button" role="tab" class="ej-pestana" [id]="'tab-' + p.id" aria-controls="panel" [attr.aria-selected]="pestana() === p.id" (click)="pestana.set(p.id)">
+        {{ p.nombre }}
+        @if (p.num) { <span class="ej-pestana-num {{ p.clase }}">{{ p.num }}</span> }
+      </button>
+    }
+  </div>
+</section>
+
+<div id="panel" role="tabpanel" class="lq-columna" [attr.aria-labelledby]="'tab-' + pestana()">
+@switch (pestana()) {
+
+  @case ('iibb') {
+    <section class="mf-panel">
+      <div class="mf-panel-titulo">
+        <h2>Liquidación de IIBB</h2>
+        <span class="mf-sub">Los campos se pueden editar; el resto se calcula</span>
+        <div class="mf-filtros">
+          <select #cat class="mf-select mf-ajustable" aria-label="Categoría" [value]="l.categoria ?? 'ri'" (change)="cambiar({ categoria: $any(cat.value) })"
+            title="Al monotributista se le toma como base el total facturado">
+            <option value="ri">Resp. Inscripto</option><option value="mono">Monotributista</option>
+          </select>
+          <select #otra class="mf-select mf-ajustable" aria-label="Agregar jurisdicción" (change)="agregar(otra)">
+            <option value="">Agregar jurisdicción…</option>
+            @for (j of disponibles(); track j[0]) { <option [value]="j[0]">{{ j[0] }} {{ j[1] }}</option> }
+          </select>
+        </div>
+      </div>
+      <div class="mf-scroll">
+        <table class="mf-tabla lq-tabla-iibb">
+          <thead>
+            <tr>
+              <th>Jurisdicción</th><th class="num">Coeficiente</th><th class="num">Imponible</th><th class="num">Ajuste de base</th>
+              <th class="num">Alícuota %</th><th class="num">Impuesto</th><th class="num">Retenciones</th><th class="num">Percepciones</th>
+              <th class="num">Recaud. bancaria</th><th class="num">A favor anterior</th><th class="num">A pagar</th><th class="num">A favor</th>
+              @if (r.iibb.dias_mora) { <th class="num">Interés</th> }
+              <th><span class="sr-only">Quitar</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (f of r.iibb.filas; track f.codigo) { @if (jurisdiccion(f.codigo); as j) {
+              <tr>
+                <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}</th>
+                <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="4" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /></td>
+                <td class="num">{{ f.imponible | importe }}
+                  @if (f.base_transporte) { <small class="lq-nota">+ {{ f.base_transporte | importe }} transporte</small> }</td>
+                <td class="num"><app-importe [etiqueta]="'Ajuste de base de ' + f.nombre" [valor]="j.ajuste_base" (cambio)="cambiarFila(f.codigo, { ajuste_base: $event })" /></td>
+                <td class="num"><app-importe [etiqueta]="'Alícuota de ' + f.nombre" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(f.codigo, { alicuota: $event })" /></td>
+                <td class="num"><strong>{{ f.impuesto | importe }}</strong>
+                  @if (f.adicional) { <small class="lq-nota">+ {{ f.adicional | importe }} adicional</small> }</td>
+                <td class="num">{{ f.retenciones | importe }}</td>
+                <td class="num">{{ f.percepciones | importe }}</td>
+                <td class="num">{{ f.recaudaciones | importe }}</td>
+                <td class="num"><app-importe [etiqueta]="'Saldo a favor anterior de ' + f.nombre" [valor]="j.saldo_anterior" (cambio)="cambiarFila(f.codigo, { saldo_anterior: $event })" /></td>
+                <td class="num"><strong>{{ f.a_pagar | importe }}</strong></td>
+                <td class="num lq-favor">{{ f.a_favor | importe }}</td>
+                @if (r.iibb.dias_mora) { <td class="num">{{ f.interes | importe }}</td> }
+                <td><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarJurisdiccion(f.codigo)" [attr.aria-label]="'Quitar ' + f.nombre" title="Quitar">✕</button></td>
+              </tr>
+            } } @empty { <tr><td colspan="14" class="mf-vacio">Agregá las jurisdicciones del cliente.</td></tr> }
+          </tbody>
+          <tfoot>
+            <tr>
+              <td>Total</td><td class="num" [class.lq-mal]="r.iibb.total.coeficiente !== 1">{{ r.iibb.total.coeficiente | importe: 4 }}</td>
+              <td class="num">{{ r.iibb.total.imponible + r.iibb.total.base_transporte | importe }}</td><td></td><td></td>
+              <td class="num">{{ r.iibb.total.impuesto | importe }}</td><td class="num">{{ r.iibb.total.retenciones | importe }}</td>
+              <td class="num">{{ r.iibb.total.percepciones | importe }}</td><td class="num">{{ r.iibb.total.recaudaciones | importe }}</td>
+              <td class="num">{{ r.iibb.total.saldo_anterior | importe }}</td><td class="num">{{ r.iibb.total.a_pagar | importe }}</td>
+              <td class="num lq-favor">{{ r.iibb.total.a_favor | importe }}</td>
+              @if (r.iibb.dias_mora) { <td class="num">{{ r.iibb.total.interes | importe }}</td> }
+              <td></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      @if (r.iibb.dias_mora) {
+        <p class="mf-ayuda mt-3">Interés por {{ r.iibb.dias_mora }} días de mora, con las tasas diarias que trae el FO 04-03. Confirmá que sigan vigentes.</p>
+      }
+    </section>
+
+    <section class="mf-panel">
+      <div class="mf-panel-titulo"><h2>Transporte automotor en CABA</h2><span class="mf-sub">Actividad 492299: tributa con otra alícuota y se descuenta de la base general</span></div>
+      <div class="lq-campos">
+        <div class="mf-campo"><span>Base de transporte</span><app-importe etiqueta="Base de transporte" [valor]="l.transporte.base" (cambio)="cambiarTransporte({ base: $event })" /></div>
+        <div class="mf-campo"><span>Alícuota %</span><app-importe etiqueta="Alícuota de transporte" [decimales]="4" [valor]="l.transporte.alicuota" (cambio)="cambiarTransporte({ alicuota: $event })" /></div>
+      </div>
+    </section>
+  }
+
+  @case ('iva') {
+    <div class="lq-mitades">
+      <section class="mf-panel">
+        <div class="mf-panel-titulo"><h2>Débito y crédito fiscal</h2></div>
+        <div class="mf-scroll">
+          <table class="mf-tabla">
+            <thead><tr><th>Concepto</th><th class="num">Neto</th><th class="num">IVA</th><th class="num">Total</th></tr></thead>
+            <tbody>
+              @for (a of r.ventas.por_alicuota; track a.alicuota) {
+                <tr><td>Débito fiscal {{ a.alicuota.replace('.', ',') }}%</td><td class="num">{{ a.neto | importe }}</td><td class="num">{{ a.iva | importe }}</td><td class="num">{{ a.total | importe }}</td></tr>
+              }
+              <tr class="lq-subtotal"><td>Total débito fiscal</td><td class="num">{{ r.ventas.neto | importe }}</td><td class="num">{{ r.iva.debito | importe }}</td><td></td></tr>
+              @for (a of r.compras.por_alicuota; track a.alicuota) {
+                <tr><td>Crédito fiscal {{ a.alicuota.replace('.', ',') }}%</td><td class="num">{{ a.neto | importe }}</td><td class="num">{{ a.iva | importe }}</td><td class="num">{{ a.total | importe }}</td></tr>
+              }
+              <tr><td>Ajuste de crédito fiscal</td><td></td><td class="num"><app-importe etiqueta="Ajuste de crédito fiscal" [valor]="l.iva.ajuste_cf" (cambio)="cambiarIva({ ajuste_cf: $event })" /></td><td></td></tr>
+              <tr class="lq-subtotal"><td>Total crédito fiscal</td><td class="num">{{ r.compras.neto | importe }}</td><td class="num">{{ r.iva.credito | importe }}</td><td></td></tr>
+            </tbody>
+            <tfoot><tr><td>Débito − crédito</td><td></td><td class="num">{{ r.iva.subtotal | importe }}</td><td></td></tr></tfoot>
+          </table>
+        </div>
+      </section>
+
+      <section class="mf-panel">
+        <div class="mf-panel-titulo"><h2>Saldos</h2></div>
+        <table class="mf-tabla">
+          <thead><tr><th>Concepto</th><th class="num">1er párrafo</th><th class="num">2do párrafo</th></tr></thead>
+          <tbody>
+            <tr><td>Débito − crédito</td><td class="num">{{ -r.iva.subtotal | importe }}</td><td></td></tr>
+            <tr><td>Percepciones de IVA</td><td></td><td class="num">{{ r.iva.percepciones | importe }}</td></tr>
+            <tr><td>Retenciones de IVA</td><td></td><td class="num">{{ r.iva.retenciones | importe }}</td></tr>
+            <tr><td>A favor del mes anterior</td>
+              <td class="num"><app-importe etiqueta="Saldo técnico anterior, primer párrafo" [valor]="l.iva.saldo_tecnico" (cambio)="cambiarIva({ saldo_tecnico: $event })" /></td>
+              <td class="num"><app-importe etiqueta="Libre disponibilidad anterior, segundo párrafo" [valor]="l.iva.saldo_libre" (cambio)="cambiarIva({ saldo_libre: $event })" /></td></tr>
+            <tr><td>Compensaciones <small class="lq-nota">Suman a favor. Si usaste saldo, va con signo menos</small></td><td></td>
+              <td class="num"><app-importe etiqueta="Compensaciones" [valor]="l.iva.compensaciones" (cambio)="cambiarIva({ compensaciones: $event })" /></td></tr>
+            <tr class="lq-subtotal"><td>Saldo</td><td class="num">{{ r.iva.primer_parrafo | importe }}</td><td class="num">{{ r.iva.segundo_parrafo | importe }}</td></tr>
+          </tbody>
+        </table>
+        <dl class="lq-cierre">
+          <div><dt>IVA a pagar</dt><dd>{{ r.iva.a_pagar | importe }}</dd></div>
+          <div><dt>Saldo técnico a favor</dt><dd>{{ r.iva.saldo_tecnico | importe }}</dd></div>
+          <div><dt>Libre disponibilidad</dt><dd>{{ r.iva.saldo_libre | importe }}</dd></div>
+        </dl>
+      </section>
+    </div>
+  }
+
+  @case ('asientos') {
+    <div class="lq-mitades">
+      @for (a of asientos(); track a[0]) {
+        <section class="mf-panel">
+          <div class="mf-panel-titulo"><h2>{{ a[0] }}</h2>
+            <span class="mf-badge" [class.mf-badge-ok]="a[1].balancea" [class.mf-badge-error]="!a[1].balancea">{{ a[1].balancea ? 'Balancea' : 'No balancea' }}</span></div>
+          <div class="mf-scroll">
+            <table class="mf-tabla">
+              <thead><tr><th>Cuenta</th><th>Detalle</th><th class="num">Debe</th><th class="num">Haber</th></tr></thead>
+              <tbody>
+                @for (f of a[1].filas; track $index) {
+                  <tr><td class="mf-tenue">{{ f.cuenta }}</td><td>{{ f.detalle }}</td>
+                    <td class="num">{{ f.debe ? (f.debe | importe) : '' }}</td><td class="num">{{ f.haber ? (f.haber | importe) : '' }}</td></tr>
+                }
+              </tbody>
+              <tfoot><tr><td></td><td>Total</td><td class="num">{{ a[1].debe | importe }}</td><td class="num">{{ a[1].haber | importe }}</td></tr></tfoot>
+            </table>
+          </div>
+        </section>
+      }
+    </div>
+  }
+
+  @case ('controles') {
+    @for (a of l.avisos; track $index) {
+      <div class="mf-aviso mf-aviso-alerta"><strong>{{ a.archivo }}</strong><p>{{ a.texto }}</p></div>
+    }
+    <section class="mf-panel">
+      <div class="mf-panel-titulo"><h2>Controles</h2></div>
+      <ul class="lq-controles">
+        @for (c of r.controles; track $index) {
+          <li>
+            <span class="mf-badge" [class.mf-badge-ok]="c.nivel === 'ok'" [class.mf-badge-aviso]="c.nivel === 'aviso'" [class.mf-badge-error]="c.nivel === 'error'">
+              {{ c.nivel === 'ok' ? 'Bien' : c.nivel === 'aviso' ? 'Revisar' : 'Error' }}</span>
+            <div><strong>{{ c.titulo }}</strong>@if (c.detalle) { <p class="mf-sub">{{ c.detalle }}</p> }</div>
+          </li>
+        }
+      </ul>
+    </section>
+    @for (c of r.cruces; track c.titulo) { @if (c.solo_xubio.length || c.solo_organismo.length) {
+      <section class="mf-panel">
+        <div class="mf-panel-titulo"><h2>{{ c.titulo }}</h2>
+          <span class="mf-sub">Xubio {{ c.total_xubio | importe }} · organismo {{ c.total_organismo | importe }} · diferencia <strong>{{ c.diferencia | importe }}</strong> · {{ c.coinciden }} coinciden</span></div>
+        <div class="mf-scroll">
+          <table class="mf-tabla">
+            <thead><tr><th>Está solo en</th><th>Fecha</th><th>Agente</th><th>CUIT</th><th>Comprobante</th><th class="num">Importe</th></tr></thead>
+            <tbody>
+              @for (m of c.solo_xubio; track $index) {
+                <tr><td><span class="mf-badge mf-badge-aviso">Xubio</span></td><td>{{ m.fecha | fecha }}</td><td>{{ m.nombre }}</td><td>{{ m.cuit | cuit }}</td><td>{{ m.numero }}</td><td class="num">{{ m.importe | importe }}</td></tr>
+              }
+              @for (m of c.solo_organismo; track $index) {
+                <tr><td><span class="mf-badge mf-badge-acento">Organismo</span></td><td>{{ m.fecha | fecha }}</td><td>{{ m.nombre }}</td><td>{{ m.cuit | cuit }}</td><td>{{ m.numero }}</td><td class="num">{{ m.importe | importe }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    } }
+  }
+
+  @case ('archivos') {
+    <div class="lq-mitades">
+      <section class="mf-panel">
+        <div class="mf-panel-titulo"><h2>Bajar con los bots</h2></div>
+        <p class="mf-ayuda mb-3">Se abre Chrome y baja lo de {{ l.periodo | periodo }}. Si un sitio pide un código o un captcha, resolvelo en esa ventana. Los bots solo descargan: no presentan ni pagan nada.</p>
+        <div class="lq-sitios">
+          @for (s of opcionesSitios; track s[0]) {
+            <label class="mf-check"><input type="checkbox" [checked]="sitios().includes(s[0])" [disabled]="!!descarga()?.activa" (change)="alternarSitio(s[0])" /> {{ s[1] }}</label>
+          }
+          <span class="flex-1"></span>
+          @if (descargaPropia()?.activa) {
+            <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="cancelarDescarga()">Cancelar</button>
+          } @else {
+            <button type="button" class="mf-btn mf-btn-chico" [disabled]="!sitios().length || ocupada() || !!descarga()?.activa" (click)="descargar()">Bajar</button>
+          }
+        </div>
+        @if (descargaPropia(); as d) {
+          <ul class="lq-controles mt-3">
+            @for (s of d.sitios; track s.clave) {
+              <li>
+                <span class="mf-badge" [class.mf-badge-ok]="s.estado === 'ok'" [class.mf-badge-error]="s.estado === 'error'" [class.mf-badge-acento]="s.estado === 'procesando'">
+                  @if (s.estado === 'procesando') { <span class="mf-punto mf-latido" aria-hidden="true"></span> }
+                  {{ { pendiente: 'En espera', procesando: 'Bajando', ok: 'Listo', error: 'Falló', cancelado: 'Cancelado' }[s.estado] }}</span>
+                <div><strong>{{ s.nombre }}</strong>@if (s.detalle) { <p class="mf-sub">{{ s.detalle }}</p> }</div>
+              </li>
+            }
+          </ul>
+          @if (d.registro.length) {
+            <ol class="lq-registro" aria-label="Avance">@for (x of d.registro; track $index) { <li><span class="mono mf-tenue">{{ x.hora }}</span> {{ x.texto }}</li> }</ol>
+          }
+        }
+      </section>
+
+      <app-zona varios titulo="O soltá los archivos acá" ayuda="Libros IVA de Xubio, descargas de AGIP, ARBA, ARCA, SIRCREB y SIRTAC, o el FO 04-03"
+        tipos=".xlsx,.xls,.csv,.txt,.zip,.pdf" [ocupada]="ocupada()" (archivos)="cargar($event)" />
+    </div>
+
+    <section class="mf-panel">
+      <div class="mf-panel-titulo"><h2>Qué está cargado</h2><span class="mf-sub">Volver a cargar un archivo reemplaza el anterior</span></div>
+      <div class="mf-scroll">
+        <table class="mf-tabla">
+          <thead><tr><th>Qué es</th><th>Estado</th><th class="num">Registros</th><th>Archivo</th><th><span class="sr-only">Acciones</span></th></tr></thead>
+          <tbody>
+            @for (a of l.archivos; track a.clase) {
+              <tr>
+                <td>{{ a.titulo }}</td>
+                @if (a.cargado; as c) {
+                  <td><span class="mf-badge mf-badge-ok">{{ c.cantidad ? 'Cargado' : 'Sin movimientos' }}</span></td>
+                  <td class="num">{{ c.cantidad }}</td><td class="lq-archivo" [title]="c.nombre">{{ c.nombre }}</td>
+                  <td class="num"><button type="button" class="mf-btn-link" [attr.aria-label]="'Quitar ' + a.titulo" (click)="quitar(a.clase)">Quitar</button></td>
+                } @else {
+                  <td><span class="mf-badge">Sin cargar</span></td><td></td><td></td>
+                  <td class="num"><button type="button" class="mf-btn-link" [attr.aria-label]="a.titulo + ': no hubo en el mes'" (click)="sinMovimientos(a.clase)">No hubo en el mes</button></td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  }
+}
+</div>
+} }

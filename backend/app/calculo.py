@@ -1,0 +1,355 @@
+"""Cálculo de la liquidación de IIBB (Convenio Multilateral) e IVA.
+
+Es la hoja «Liq» del FO 04-03. Acá no se lee ni se guarda nada: entra la
+liquidación (datos leídos + lo que cargó la persona) y salen los resultados.
+Los importes se calculan con Decimal y se redondean a centavos.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+JURISDICCIONES = {
+    901: "CABA", 902: "Buenos Aires", 903: "Catamarca", 904: "Córdoba", 905: "Corrientes",
+    906: "Chaco", 907: "Chubut", 908: "Entre Ríos", 909: "Formosa", 910: "Jujuy",
+    911: "La Pampa", 912: "La Rioja", 913: "Mendoza", 914: "Misiones", 915: "Neuquén",
+    916: "Río Negro", 917: "Salta", 918: "San Juan", 919: "San Luis", 920: "Santa Cruz",
+    921: "Santa Fe", 922: "Santiago del Estero", 923: "Tierra del Fuego", 924: "Tucumán",
+}
+
+# Interés diario por pago fuera de término: los de la columna R del FO 04-03.
+TASA_DIARIA = {
+    901: "0.000666666667", 902: "0.0005", 903: "0.0005", 904: "0.00083", 905: "0.000666666667",
+    906: "0.000666666667", 907: "0.000466666667", 908: "0.000666666667", 909: "0.000333333333",
+    910: "0.000666666667", 911: "0.0006", 912: "0.0007", 913: "0.000666666667",
+    914: "0.000666666667", 915: "0.000656666667", 916: "0.00066", 917: "0.0005", 918: "0.001",
+    919: "0.00067", 920: "0.0006", 921: "0.000666666667", 922: "0.000666666667", 923: "0.0005",
+    924: "0.000666666667",
+}
+
+# Adicionales del FO 04-03: San Juan, 20 % del impuesto; Tierra del Fuego, 0,5 % de la base.
+ADICIONAL_IMPUESTO = {918: Decimal("0.2")}
+ADICIONAL_BASE = {923: Decimal("0.005")}
+
+MISMO_DINERO = {"sircreb": "arba_banc", "sirtac": "arba_tarj"}
+ALICUOTAS_IVA = ("21", "10.5", "27", "5", "2.5")
+CERO = Decimal("0")
+CENTAVO = Decimal("0.01")
+
+
+def dec(valor) -> Decimal:
+    return Decimal(str(valor)) if valor not in (None, "") else CERO
+
+
+def redondear(valor: Decimal) -> Decimal:
+    return valor.quantize(CENTAVO, rounding=ROUND_HALF_UP)
+
+
+def pesos(valor: Decimal) -> str:
+    """1234.5 -> «$ 1.234,50», para los textos de los controles."""
+    return "$ " + f"{valor:,.2f}".replace(",", "#").replace(".", ",").replace("#", ".")
+
+
+def nombre_jurisdiccion(codigo: int) -> str:
+    return f"{codigo} {JURISDICCIONES.get(codigo, '')}".strip()
+
+
+# --- Libros IVA -----------------------------------------------------------------
+
+
+def _totales_libro(filas: list[dict]) -> dict:
+    por_alicuota = []
+    for alicuota in ALICUOTAS_IVA:
+        neto = sum((dec(f["neto"].get(alicuota)) for f in filas), CERO)
+        iva = sum((dec(f["iva"].get(alicuota)) for f in filas), CERO)
+        # Las tres de siempre se muestran aunque estén en cero, como en la planilla.
+        if neto or iva or alicuota in ("21", "10.5", "27"):
+            por_alicuota.append({"alicuota": alicuota, "neto": neto, "iva": iva, "total": neto + iva})
+    return {
+        "cantidad": len(filas),
+        "por_alicuota": por_alicuota,
+        "neto": sum((a["neto"] for a in por_alicuota), CERO),
+        "iva": sum((a["iva"] for a in por_alicuota), CERO),
+        "no_gravado": sum((dec(f["no_gravado"]) for f in filas), CERO),
+        "total": sum((dec(f["total"]) for f in filas), CERO),
+    }
+
+
+# --- Retenciones, percepciones y recaudaciones -------------------------------------
+
+
+def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
+    """Suma lo informado por los organismos: (jurisdicción o «IVA», tipo) -> importe.
+
+    Las recaudaciones de Buenos Aires pueden venir dos veces: las bancarias de ARBA
+    son las de SIRCREB y las de tarjetas, las de SIRTAC. Si está lo de ARBA, manda eso.
+    """
+    clases = {m["clase"] for m in movimientos}
+    total: dict[tuple, Decimal] = {}
+    for m in movimientos:
+        if m["origen"] != "organismo":
+            continue
+        if m["impuesto"] == 902 and MISMO_DINERO.get(m["clase"]) in clases:
+            continue
+        clave = (m["impuesto"], m["tipo"])
+        total[clave] = total.get(clave, CERO) + dec(m["importe"])
+    return total
+
+
+def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | None:
+    """Compara lo contabilizado en Xubio con lo que informó el organismo."""
+    organismo = [m for m in movimientos if m["origen"] == "organismo" and m["impuesto"] == impuesto and m["tipo"] == tipo]
+    xubio = [m for m in movimientos if m["origen"] == "xubio" and m["impuesto"] == impuesto and m["tipo"] == tipo]
+    if not organismo and not xubio:
+        return None
+    pendientes = list(organismo)
+    solo_xubio = []
+    for m in xubio:
+        par = next((o for o in pendientes
+                    if o["cuit"] == m["cuit"] and abs(dec(o["importe"]) - dec(m["importe"])) <= CENTAVO), None)
+        if par:
+            pendientes.remove(par)
+        else:
+            solo_xubio.append(m)
+    total_o = sum((dec(m["importe"]) for m in organismo), CERO)
+    total_x = sum((dec(m["importe"]) for m in xubio), CERO)
+    return {
+        "titulo": titulo, "total_organismo": total_o, "total_xubio": total_x,
+        "diferencia": total_x - total_o, "coinciden": len(xubio) - len(solo_xubio),
+        "solo_xubio": solo_xubio, "solo_organismo": pendientes,
+    }
+
+
+# --- IIBB ------------------------------------------------------------------------
+
+
+def _iibb(liq: dict, base: Decimal, creditos: dict, dias: int) -> dict:
+    transporte = dec(liq.get("transporte", {}).get("base"))
+    alicuota_transporte = dec(liq.get("transporte", {}).get("alicuota"))
+    filas = []
+    for j in liq["jurisdicciones"]:
+        codigo = int(j["codigo"])
+        coeficiente = dec(j.get("coeficiente"))
+        alicuota = dec(j.get("alicuota"))
+        # El transporte automotor tributa en CABA con otra alícuota: sale de la base general.
+        base_transporte = redondear(transporte * coeficiente) if codigo == 901 else CERO
+        imponible = redondear(base * coeficiente) - base_transporte
+        neto = imponible + dec(j.get("ajuste_base"))
+        impuesto = redondear(neto * alicuota / 100) + redondear(base_transporte * alicuota_transporte / 100)
+        adicional = redondear(impuesto * ADICIONAL_IMPUESTO.get(codigo, CERO)
+                              + neto * ADICIONAL_BASE.get(codigo, CERO))
+        retenciones = creditos.get((codigo, "retencion"), CERO)
+        percepciones = creditos.get((codigo, "percepcion"), CERO)
+        recaudaciones = creditos.get((codigo, "recaudacion"), CERO)
+        anterior = dec(j.get("saldo_anterior"))
+        saldo = impuesto + adicional - retenciones - percepciones - recaudaciones - anterior
+        a_pagar = max(saldo, CERO)
+        filas.append({
+            "codigo": codigo, "nombre": JURISDICCIONES.get(codigo, str(codigo)),
+            "coeficiente": coeficiente, "imponible": imponible, "ajuste_base": dec(j.get("ajuste_base")),
+            "base_transporte": base_transporte, "neto": neto, "alicuota": alicuota,
+            "impuesto": impuesto, "adicional": adicional, "retenciones": retenciones,
+            "percepciones": percepciones, "recaudaciones": recaudaciones, "saldo_anterior": anterior,
+            "a_pagar": a_pagar, "a_favor": max(-saldo, CERO),
+            "interes": redondear(a_pagar * dec(TASA_DIARIA.get(codigo)) * dias),
+        })
+    columnas = ("coeficiente", "imponible", "ajuste_base", "base_transporte", "neto", "impuesto", "adicional",
+                "retenciones", "percepciones", "recaudaciones", "saldo_anterior", "a_pagar", "a_favor", "interes")
+    return {"filas": filas, "dias_mora": dias,
+            "total": {c: sum((f[c] for f in filas), CERO) for c in columnas}}
+
+
+# --- IVA -------------------------------------------------------------------------
+
+
+def _iva(liq: dict, ventas: dict, compras: dict, creditos: dict) -> dict:
+    manual = liq.get("iva", {})
+    ajuste = dec(manual.get("ajuste_cf"))
+    tecnico_anterior = dec(manual.get("saldo_tecnico"))
+    libre_anterior = dec(manual.get("saldo_libre"))
+    compensaciones = dec(manual.get("compensaciones"))
+    percepciones = creditos.get(("IVA", "percepcion"), CERO)
+    retenciones = creditos.get(("IVA", "retencion"), CERO)
+
+    debito, credito = ventas["iva"], compras["iva"] + ajuste
+    # 1er párrafo: solo absorbe débito fiscal. 2do: retenciones, percepciones y libre disponibilidad.
+    primer = tecnico_anterior - (debito - credito)
+    segundo = percepciones + retenciones + libre_anterior + compensaciones
+    tecnico = max(primer, CERO)
+    resto = segundo + min(primer, CERO)
+    return {
+        "debito": debito, "credito": credito, "ajuste_cf": ajuste, "subtotal": debito - credito,
+        "percepciones": percepciones, "retenciones": retenciones,
+        "tecnico_anterior": tecnico_anterior, "libre_anterior": libre_anterior, "compensaciones": compensaciones,
+        "primer_parrafo": primer, "segundo_parrafo": segundo,
+        "a_pagar": max(-resto, CERO), "saldo_tecnico": tecnico, "saldo_libre": max(resto, CERO),
+    }
+
+
+# --- Asientos --------------------------------------------------------------------
+
+
+def _asiento(renglones: list[tuple[str, str, Decimal, Decimal]]) -> dict:
+    filas = []
+    for cuenta, detalle, debe, haber in renglones:
+        # Un importe negativo (una nota de crédito que supera al resto) va del otro lado.
+        debe, haber = max(debe, CERO) + max(-haber, CERO), max(haber, CERO) + max(-debe, CERO)
+        if debe or haber:
+            filas.append({"cuenta": cuenta, "detalle": detalle, "debe": debe, "haber": haber})
+    total_debe = sum((f["debe"] for f in filas), CERO)
+    total_haber = sum((f["haber"] for f in filas), CERO)
+    return {"filas": filas, "debe": total_debe, "haber": total_haber, "balancea": total_debe == total_haber}
+
+
+def _asiento_iibb(iibb: dict) -> dict:
+    total = iibb["total"]
+    r = [("4,1,01,00", "Ingresos Brutos", total["impuesto"] + total["adicional"], CERO)]
+    codigos_percepcion = {901: "1,1,03,06", 902: "1,1,03,08"}
+    for f in iibb["filas"]:
+        r.append(("", f"Saldo a favor IIBB {f['nombre']}", f["a_favor"], CERO))
+    for f in iibb["filas"]:
+        n = f["nombre"]
+        r += [
+            (codigos_percepcion.get(f["codigo"], ""), f"Percepción de IIBB {n}", CERO, f["percepciones"]),
+            ("", f"Retención de IIBB {n}", CERO, f["retenciones"]),
+            ("", f"Recaudación bancaria de IIBB {n}", CERO, f["recaudaciones"]),
+            ("", f"Saldo a favor IIBB {n} (período anterior)", CERO, f["saldo_anterior"]),
+        ]
+    r.append(("", "Ingresos Brutos a pagar", CERO, total["a_pagar"]))
+    return _asiento(r)
+
+
+def _asiento_iva(iva: dict, compras: dict) -> dict:
+    cuentas = {"27": "1,1,03,15", "21": "1,1,03,01", "10.5": "1,1,03,09"}
+    r = [
+        ("2,1,02,01", "IVA débito fiscal", iva["debito"], CERO),
+        ("1,1,03,13", "IVA a favor 1º párrafo", iva["saldo_tecnico"], CERO),
+        ("1,1,03,14", "IVA a favor 2º párrafo", iva["saldo_libre"], CERO),
+    ]
+    for a in compras["por_alicuota"]:
+        r.append((cuentas.get(a["alicuota"], ""), f"IVA crédito fiscal {a['alicuota'].replace('.', ',')}%", CERO, a["iva"]))
+    r += [
+        ("", "Ajuste de crédito fiscal", CERO, iva["ajuste_cf"]),
+        ("1,1,03,03", "Percepción de IVA", CERO, iva["percepciones"]),
+        ("", "Retención de IVA", CERO, iva["retenciones"]),
+        ("1,1,03,13", "IVA a favor 1º párrafo (período anterior)", CERO, iva["tecnico_anterior"]),
+        ("1,1,03,14", "IVA a favor 2º párrafo (período anterior)", CERO, iva["libre_anterior"]),
+        ("", "Compensaciones", CERO, iva["compensaciones"]),
+        ("", "IVA a pagar", CERO, iva["a_pagar"]),
+    ]
+    return _asiento(r)
+
+
+# --- Controles -------------------------------------------------------------------
+
+
+def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces: list[dict]) -> list[dict]:
+    salida = []
+
+    def agregar(nivel: str, titulo: str, detalle: str = ""):
+        salida.append({"nivel": nivel, "titulo": titulo, "detalle": detalle})
+
+    cargadas = {a["clase"] for a in liq.get("archivos", [])}
+    suma = iibb["total"]["coeficiente"]
+    if not iibb["filas"]:
+        agregar("error", "No hay jurisdicciones cargadas", "Sin coeficientes no se puede repartir la base de IIBB.")
+    elif suma != 1:
+        agregar("error", "Los coeficientes no suman 1", f"Suman {str(suma.normalize()).replace('.', ',')}: parte de la base queda sin repartir o se reparte de más.")
+    else:
+        agregar("ok", "Los coeficientes suman 1")
+    sin_alicuota = [f["nombre"] for f in iibb["filas"] if f["neto"] and not f["alicuota"]]
+    if sin_alicuota:
+        agregar("error", "Falta la alícuota", f"Sin alícuota el impuesto da cero: {', '.join(sin_alicuota)}.")
+
+    periodo = liq["periodo"]
+    for libro, titulo in (("ventas", "Ventas"), ("compras", "Compras")):
+        filas = liq["comprobantes"][libro]
+        if not filas:
+            agregar("error" if libro not in cargadas else "aviso", f"No hay comprobantes de {titulo}", f"Cargá el Libro IVA {titulo} del período.")
+            continue
+        fuera = [f for f in filas if not f["fecha"].startswith(periodo)]
+        if fuera:
+            agregar("aviso", f"{titulo}: {len(fuera)} comprobante(s) con fecha de otro mes",
+                    "; ".join(f"{f['numero']} de {f['nombre']} ({f['fecha']})" for f in fuera[:5]))
+        repetidos = [c for c, n in Counter((f["cuit"], f["tipo"], f["numero"], str(f["total"])) for f in filas).items() if n > 1]
+        if repetidos:
+            agregar("error", f"{titulo}: comprobantes repetidos", "; ".join(f"{c[1]} {c[2]}" for c in repetidos[:5]))
+        mal = []
+        for f in filas:
+            for a in ALICUOTAS_IVA:
+                if abs(dec(f["neto"].get(a)) * dec(a) / 100 - dec(f["iva"].get(a))) > 1:
+                    mal.append(f["numero"])
+        if mal:
+            agregar("aviso", f"{titulo}: el IVA no coincide con el neto en {len(mal)} comprobante(s)", ", ".join(mal[:8]))
+        if not (fuera or repetidos or mal):
+            agregar("ok", f"{titulo}: {len(filas)} comprobantes, todos del período y con el IVA bien calculado")
+
+    if ventas["no_gravado"] and not es_monotributista(liq):
+        agregar("aviso", f"Hay {pesos(ventas['no_gravado'])} de ventas no gravadas o exentas",
+                "La planilla no las suma a la base de IIBB. Si tributan, cargalas como ajuste de base.")
+
+    for clase, clase_arba in MISMO_DINERO.items():
+        otro = sum((dec(m["importe"]) for m in liq["movimientos"] if m["clase"] == clase and m["impuesto"] == 902), CERO)
+        arba = sum((dec(m["importe"]) for m in liq["movimientos"] if m["clase"] == clase_arba), CERO)
+        if otro and arba and otro != arba:
+            agregar("aviso", f"{clase.upper()} y ARBA informan recaudaciones distintas para Buenos Aires",
+                    f"{clase.upper()}: {pesos(otro)}. ARBA: {pesos(arba)}. Se usa la de ARBA.")
+
+    sin_fila = {m["impuesto"] for m in liq["movimientos"] if m["origen"] == "organismo" and m["impuesto"] != "IVA"}
+    sin_fila -= {f["codigo"] for f in iibb["filas"]}
+    for codigo in sorted(sin_fila):
+        agregar("aviso", f"Hay retenciones o percepciones de {nombre_jurisdiccion(codigo)}",
+                "Esa jurisdicción no está en la liquidación, así que no se están tomando.")
+
+    for c in cruces:
+        if c["solo_xubio"] or c["solo_organismo"]:
+            agregar("aviso", f"{c['titulo']}: Xubio y el organismo no coinciden",
+                    f"Xubio {pesos(c['total_xubio'])}, organismo {pesos(c['total_organismo'])}. Se liquida con lo informado por el organismo.")
+        else:
+            agregar("ok", f"{c['titulo']}: Xubio y el organismo coinciden")
+
+    for nombre, asiento in zip(("IIBB", "IVA"), asientos):
+        if asiento["balancea"]:
+            agregar("ok", f"El asiento de {nombre} balancea")
+        else:
+            agregar("error", f"El asiento de {nombre} no balancea", f"Debe {pesos(asiento['debe'])}, haber {pesos(asiento['haber'])}.")
+    return salida
+
+
+CRUCES = [
+    (901, "percepcion", "Percepciones CABA (AGIP)"), (901, "retencion", "Retenciones CABA (AGIP)"),
+    (902, "percepcion", "Percepciones Buenos Aires (ARBA)"), (902, "retencion", "Retenciones Buenos Aires (ARBA)"),
+    ("IVA", "percepcion", "Percepciones de IVA (ARCA)"), ("IVA", "retencion", "Retenciones de IVA (ARCA)"),
+]
+
+
+def es_monotributista(liq: dict) -> bool:
+    return liq.get("categoria") == "mono"
+
+
+def dias_de_mora(liq: dict) -> int:
+    vencimiento, pago = liq.get("vencimiento"), liq.get("fecha_pago")
+    if not vencimiento or not pago:
+        return 0
+    return max((date.fromisoformat(pago) - date.fromisoformat(vencimiento)).days, 0)
+
+
+def calcular(liq: dict) -> dict:
+    ventas = _totales_libro(liq["comprobantes"]["ventas"])
+    compras = _totales_libro(liq["comprobantes"]["compras"])
+    creditos = _creditos(liq["movimientos"])
+    # El monotributista no discrimina IVA: su base es el total facturado.
+    base = ventas["total"] if es_monotributista(liq) else ventas["neto"]
+    iibb = _iibb(liq, base, creditos, dias_de_mora(liq))
+    iva = _iva(liq, ventas, compras, creditos)
+    asiento_iibb, asiento_iva = _asiento_iibb(iibb), _asiento_iva(iva, compras)
+    # Sin el informe de Xubio no hay contra qué cruzar: no se avisa que «falta» todo.
+    hay_xubio = any(a["clase"] == "xubio_retper" for a in liq.get("archivos", []))
+    cruces = [c for c in (_cruce(liq["movimientos"], *x) for x in CRUCES) if c] if hay_xubio else []
+    return {
+        "base": base, "ventas": ventas, "compras": compras, "iibb": iibb, "iva": iva,
+        "asiento_iibb": asiento_iibb, "asiento_iva": asiento_iva, "cruces": cruces,
+        "controles": _controles(liq, ventas, iibb, [asiento_iibb, asiento_iva], cruces),
+    }

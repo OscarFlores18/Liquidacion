@@ -1,0 +1,18 @@
+fastapi==0.165.0
+# FastAPI 0.165.0 falla con opentelemetry-api 1.46.0 (cambió get_logger)
+opentelemetry-api==1.45.2
+uvicorn==0.54.0
+pydantic==2.14.3
+python-multipart==0.0.34
+openpyxl==3.1.5
+# ARCA y ARBA pueden bajar en el formato viejo de Excel (.xls)
+xlrd==2.0.2
+# Texto de los PDF de SIRCREB
+pypdfium2==5.15.2
+# Las claves van al Administrador de credenciales de Windows
+keyring==25.7.0
+# Los bots manejan el Chrome instalado en la PC
+playwright==1.65.3
+# Pruebas
+pytest==9.2.0
+httpx==0.28.1

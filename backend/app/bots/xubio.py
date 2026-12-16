@@ -1,0 +1,193 @@
+"""Xubio: Libros IVA Ventas y Compras, y el informe de retenciones y percepciones.
+
+El ingreso y el cambio de empresa siguen los de ModuloNuevo, que ya pasaron por
+los cambios de menú de Xubio.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from difflib import SequenceMatcher
+from urllib.parse import urljoin
+
+from playwright.sync_api import Page
+
+from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, navegador
+
+INGRESO = (
+    "https://connect.visma.com/?returnUrl=%2Fconnect%2Fauthorize%2Fcallback%3Fredirect_uri%3Dhttps%253A%252F%252Fxubio.com"
+    "%252FNXV%252FvismaConnect%252Fcallback%26response_type%3Dcode%2520id_token%26scope%3Dopenid%2520email%26response_mode"
+    "%3Dform_post%26client_id%3Dxubio%26state%3Dxubio%26nonce%3D6890436f8d7e8befea5fd4302e574b5d"
+)
+
+
+def _normalizar(nombre: str) -> str:
+    plano = "".join(c for c in unicodedata.normalize("NFKD", nombre or "") if not unicodedata.combining(c))
+    plano = re.sub(r"[^a-z0-9]+", " ", plano.lower())
+    return re.sub(r"\s+", " ", re.sub(r"\b(s a s|s a|sas|sa|s r l|srl|ltda)\b", " ", plano)).strip()
+
+
+def parecido(a: str, b: str) -> float:
+    a, b = _normalizar(a), _normalizar(b)
+    return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def _cerrar_cartel(page: Page) -> None:
+    try:
+        cruz = page.locator('span:text-is("x")').first
+        if cruz.is_visible():
+            cruz.click(timeout=1000)
+    except Exception:
+        pass
+
+
+def _entrar(page: Page, pedido: Pedido) -> None:
+    pedido.paso("Entrando")
+    page.goto(INGRESO, timeout=60000)
+    cookies = page.locator("#onetrust-reject-all-handler, #onetrust-accept-btn-handler").first
+    page.locator("#Username").or_(cookies).first.wait_for()
+    if cookies.is_visible():
+        cookies.click()
+    page.fill("#Username", pedido.usuario)
+    page.click(".form-login-button-email")
+    page.wait_for_selector("#Password", state="visible")
+    page.fill("#Password", pedido.clave)
+    page.click(".form-login-button-password")
+    adentro = page.locator("#resaltarCompania").first
+    continuar = page.locator('button:has-text("Continuar inicio")')
+    try:
+        adentro.or_(continuar).first.wait_for(timeout=60000)
+    except Exception:
+        pedido.paso("Pide algo más: resolvelo en la ventana de Chrome y el bot sigue solo")
+        adentro.or_(continuar).first.wait_for(timeout=ESPERA_PERSONA_MS)
+    if continuar.is_visible():
+        continuar.click()
+    adentro.wait_for(timeout=60000)
+    _cerrar_cartel(page)
+
+
+def _elegir_empresa(page: Page, pedido: Pedido) -> None:
+    """Se para en la empresa del cliente. Si no puede confirmarlo, frena: bajar los
+    libros de otra empresa sería peor que no bajar nada."""
+    def activa() -> str:
+        try:
+            return page.locator("#resaltarCompania").first.inner_text(timeout=1000).strip()
+        except Exception:
+            return ""
+
+    if parecido(activa(), pedido.cliente) >= 0.95:
+        return
+    pedido.paso(f"Cambiando a la empresa {pedido.cliente}")
+    # La lista completa está en la página aunque el menú esté cerrado.
+    opciones = page.locator("#compania-lista li.licomp a").evaluate_all(
+        "els => els.map(e => [(e.textContent || '').trim(), e.getAttribute('href') || ''])")
+    candidatas = sorted(((parecido(t, pedido.cliente), t, h) for t, h in opciones if t and h), reverse=True)
+    if not candidatas or candidatas[0][0] < 0.86:
+        cerca = f" La más parecida es «{candidatas[0][1]}»." if candidatas else ""
+        raise FalloBot(f"Xubio no tiene una empresa que se llame «{pedido.cliente}».{cerca} "
+                       "El nombre del cliente tiene que ser el de Xubio.")
+    _, nombre, href = candidatas[0]
+    page.goto(urljoin(page.url, href), timeout=60000)
+    for _ in range(120):
+        if parecido(activa(), nombre) >= 0.95:
+            _cerrar_cartel(page)
+            return
+        page.wait_for_timeout(250)
+    raise FalloBot(f"Xubio no cambió a la empresa «{nombre}».")
+
+
+def _menu(page: Page, href: str) -> None:
+    _cerrar_cartel(page)
+    page.locator("a", has_text="Impuestos").first.hover()
+    page.wait_for_timeout(1000)
+    page.click(f'a[href="{href}"]')
+    page.mouse.move(0, 0)
+
+
+def _libro(page: Page, pedido: Pedido, libro: str) -> tuple[str, bytes] | None:
+    pedido.paso(f"Abriendo el Libro IVA {libro}")
+    _menu(page, f"/NXV/impuestos/libro-iva-{libro.lower()}")
+    contenedor = f"#libro-iva-{libro.lower()} iframe"
+    page.wait_for_selector(contenedor, timeout=30000)
+    marco = page.frame_locator(contenedor)
+    for campo, valor in (("fechaDesdeControl", pedido.desde), ("fechaHastaControl", pedido.hasta)):
+        marco.locator(f"input[formcontrolname='{campo}']").fill(valor)
+        page.wait_for_timeout(300)
+    try:
+        # Solo la opción «default» del filtro, como en el bot original.
+        marco.locator("mat-select[formcontrolname='selectorControl']").click(timeout=5000)
+        page.wait_for_timeout(800)
+        opciones = marco.locator("mat-option")
+        for i in range(opciones.count()):
+            opcion = opciones.nth(i)
+            texto = opcion.inner_text().strip()
+            if not texto or "Buscar" in texto or "Seleccionar todos" in texto:
+                continue
+            if (texto == "default") != (opcion.get_attribute("aria-selected") == "true"):
+                opcion.evaluate("n => n.click()")
+                page.wait_for_timeout(200)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+    except Exception:
+        pedido.paso(f"Libro {libro}: no se pudo ajustar el filtro «default», revisá el resultado")
+    try:
+        marco.locator("mat-checkbox input[type='checkbox']").first.uncheck(force=True, timeout=2000)
+    except Exception:
+        pass
+    marco.locator("button:has-text('Aplicar')").click()
+
+    exportar = marco.locator('[id="exportar aut_exportar"]')
+    vacio = marco.locator('text="No hay registros para mostrar"')
+    for _ in range(180):
+        pedido.seguir()
+        if exportar.is_enabled():
+            with page.expect_download(timeout=60000) as descarga:
+                exportar.click()
+            nombre, datos = contenido(descarga.value)
+            pedido.paso(f"Bajado el Libro IVA {libro}")
+            return f"Xubio - IVA {libro} - {nombre}", datos
+        if vacio.is_visible():
+            pedido.paso(f"No hay {libro} en el mes")
+            return None
+        page.wait_for_timeout(1000)
+    raise FalloBot(f"Xubio tardó más de 3 minutos en armar el Libro IVA {libro}.")
+
+
+def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> tuple[str, bytes]:
+    pedido.paso("Abriendo Retenciones y Percepciones")
+    _menu(page, "/NXV/impuestos/retenciones-y-percepciones")
+    page.locator("#FAFWebReportFilterPopupDiv").wait_for(state="visible", timeout=30000)
+    for lado, valor in (("wdg_p_FechaDesde", pedido.desde), ("wdg_p_FechaHasta", pedido.hasta)):
+        dia, mes, anio = valor.split("/")
+        for campo, parte in (("month", mes), ("year", anio), ("day", dia)):
+            # Se escribe directo: si se tipea, Xubio salta solo de casillero y desordena la fecha.
+            page.locator(f"div[name='{lado}'] input[name='{campo}']").evaluate(
+                """(n, v) => { n.value = v; n.dispatchEvent(new Event('input', {bubbles: true}));
+                               n.dispatchEvent(new Event('change', {bubbles: true})); }""", parte)
+            page.wait_for_timeout(200)
+    page.locator("a.btnFilterAcep").click(force=True)
+    page.wait_for_timeout(4000)
+    acciones = page.locator('a.agrupador:has-text("Acciones")').first
+    acciones.wait_for(timeout=30000)
+    acciones.click(force=True)
+    page.wait_for_timeout(1000)
+    exportar = page.locator('a.submenu[botonid="Exportar"], a.submenu:has-text("Exportar")').first
+    exportar.hover()
+    page.wait_for_timeout(500)
+    exportar.click(force=True)
+    page.wait_for_timeout(1000)
+    with page.expect_download(timeout=60000) as descarga:
+        page.locator('li:has-text("Exportar a Excel")').first.click(force=True)
+    nombre, datos = contenido(descarga.value)
+    pedido.paso("Bajado el informe de retenciones y percepciones")
+    return f"Xubio - {nombre}", datos
+
+
+def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
+    with navegador() as page:
+        _entrar(page, pedido)
+        _elegir_empresa(page, pedido)
+        archivos = [a for a in (_libro(page, pedido, "Ventas"), _libro(page, pedido, "Compras")) if a]
+        archivos.append(_retenciones_y_percepciones(page, pedido))
+        return archivos

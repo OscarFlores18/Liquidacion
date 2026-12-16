@@ -1,0 +1,667 @@
+"""Lee los archivos que entran en la liquidación y los deja en un formato único.
+
+- Comprobantes de los Libros IVA de Xubio (ventas y compras).
+- Movimientos: retenciones, percepciones y recaudaciones bancarias, de los
+  organismos (AGIP, ARBA, ARCA, SIRCREB, SIRTAC) o contabilizadas en Xubio.
+- El papel de trabajo FO 04-03 completo, del que además salen los
+  coeficientes, las alícuotas y los saldos anteriores.
+
+Cada archivo pertenece a una o más «clases» (ventas, agip_per, ...). Volver a
+cargar una clase reemplaza la anterior: nunca se suma dos veces.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import unicodedata
+import warnings
+import zipfile
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from html.parser import HTMLParser
+
+import openpyxl
+
+CLASES = {
+    "ventas": "Libro IVA Ventas (Xubio)",
+    "compras": "Libro IVA Compras (Xubio)",
+    "agip_per": "Percepciones AGIP",
+    "agip_ret": "Retenciones AGIP",
+    "arba_per": "Percepciones ARBA",
+    "arba_ret": "Retenciones ARBA",
+    "arba_banc": "Recaudaciones bancarias ARBA",
+    "arba_tarj": "Recaudaciones de tarjetas ARBA",
+    "arca": "Retenciones y percepciones de IVA (ARCA)",
+    "arca_sire": "Retenciones de IVA por SIRE (ARCA)",
+    "sircreb": "SIRCREB",
+    "sirtac": "SIRTAC",
+    "xubio_retper": "Retenciones y percepciones en Xubio",
+}
+
+MAX_DESCOMPRIMIDO = 100 * 1024 * 1024
+
+
+class ArchivoInvalido(ValueError):
+    """El archivo no se pudo leer. El mensaje va tal cual a la pantalla."""
+
+
+class NoHaceFalta(ArchivoInvalido):
+    """Se reconoce, pero no aporta nada a la liquidación. Entre varios archivos, se saltea."""
+
+
+@dataclass
+class Lectura:
+    clases: set[str] = field(default_factory=set)
+    ventas: list[dict] = field(default_factory=list)
+    compras: list[dict] = field(default_factory=list)
+    movimientos: list[dict] = field(default_factory=list)
+    # Solo del FO 04-03: cliente, cuit, jurisdicciones, iva, transporte, vencimiento, periodo.
+    papel: dict | None = None
+    avisos: list[str] = field(default_factory=list)
+
+    def sumar(self, otra: "Lectura") -> None:
+        self.clases |= otra.clases
+        self.ventas += otra.ventas
+        self.compras += otra.compras
+        self.movimientos += otra.movimientos
+        self.avisos += otra.avisos
+        self.papel = self.papel or otra.papel
+
+
+# --- Valores sueltos ------------------------------------------------------------
+
+
+def normalizar(texto) -> str:
+    plano = unicodedata.normalize("NFKD", str(texto if texto is not None else ""))
+    return re.sub(r"\s+", " ", "".join(c for c in plano if not unicodedata.combining(c))).strip().lower()
+
+
+def numero(valor) -> float | None:
+    """Importe en formato argentino o inglés; None si no es un número."""
+    if isinstance(valor, bool) or valor is None:
+        return None
+    if isinstance(valor, (int, float)):
+        return round(float(valor), 4)
+    s = re.sub(r"[$\s]", "", str(valor))
+    negativo = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
+    s = s.strip("()-+")
+    if not re.fullmatch(r"\d[\d.,]*", s):
+        return None
+    if "," in s and "." in s:
+        miles = "." if s.rfind(",") > s.rfind(".") else ","
+        s = s.replace(miles, "").replace(",", ".")
+    elif "," in s:
+        s = s.replace(",", ".") if s.count(",") == 1 else s.replace(",", "")
+    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+        s = s.replace(".", "")
+    try:
+        return -float(s) if negativo else float(s)
+    except ValueError:
+        return None
+
+
+def fecha(valor) -> str | None:
+    """Fecha en ISO (AAAA-MM-DD) o None."""
+    if isinstance(valor, (datetime, date)):
+        return valor.strftime("%Y-%m-%d")
+    s = str(valor or "").strip()[:10]
+    for formato in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%Y%m%d"):
+        try:
+            return datetime.strptime(s, formato).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def cuit(valor) -> str:
+    """Los 11 números del CUIT, o vacío."""
+    if isinstance(valor, float):
+        valor = int(valor)
+    # Estricto a propósito: un número de factura («A0   1234567890») también tiene 11 dígitos.
+    s = str(valor or "").strip()
+    return s.replace("-", "") if re.fullmatch(r"\d{2}-?\d{8}-?\d", s) else ""
+
+
+# --- De archivo a hojas de filas ---------------------------------------------------
+
+
+class _TablasHtml(HTMLParser):
+    """ARCA y AGIP bajan como .xls un HTML con una tabla."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.filas: list[list[str]] = []
+        self._celda: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.filas.append([])
+        elif tag in ("td", "th") and self.filas:
+            self._celda = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._celda is not None:
+            self.filas[-1].append("".join(self._celda).strip())
+            self._celda = None
+
+    def handle_data(self, data):
+        if self._celda is not None:
+            self._celda.append(data)
+
+
+def _texto(contenido: bytes) -> str:
+    for codificacion in ("utf-8-sig", "cp1252"):
+        try:
+            return contenido.decode(codificacion)
+        except UnicodeDecodeError:
+            continue
+    return contenido.decode("latin-1")
+
+
+def _hojas(nombre: str, contenido: bytes) -> dict[str, list[list]]:
+    if contenido[:4] == b"PK\x03\x04":
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            libro = openpyxl.load_workbook(io.BytesIO(contenido), data_only=True)
+        return {h.title.strip(): [list(f) for f in h.iter_rows(values_only=True)] for h in libro.worksheets}
+    if contenido[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        import xlrd
+
+        libro = xlrd.open_workbook(file_contents=contenido)
+        hojas = {}
+        for h in libro.sheets():
+            hojas[h.name.strip()] = [
+                [xlrd.xldate_as_datetime(c.value, libro.datemode) if c.ctype == xlrd.XL_CELL_DATE else c.value
+                 for c in h.row(i)] for i in range(h.nrows)]
+        return hojas
+    texto = _texto(contenido)
+    if re.search(r"<table|<tr", texto[:20000], re.IGNORECASE):
+        lector = _TablasHtml()
+        lector.feed(texto)
+        return {nombre: lector.filas}
+    lineas = [ln for ln in texto.splitlines() if ln.strip()]
+    if lineas and lineas[0].lower().startswith("sep="):
+        lineas = lineas[1:]
+    muestra = "\n".join(lineas[:5])
+    separador = max(";\t|,", key=muestra.count)
+    if not muestra.count(separador):
+        return {nombre: [[ln] for ln in lineas]}
+    return {nombre: [list(f) for f in csv.reader(lineas, delimiter=separador)]}
+
+
+# --- Tablas con encabezado ----------------------------------------------------------
+
+
+def _tablas(filas: list[list]):
+    """Encuentra las tablas de una hoja, aunque haya varias una al lado de la otra.
+
+    Devuelve (encabezados, filas) donde cada fila es {encabezado: valor}. Una tabla
+    termina donde empieza otra que ocupa las mismas columnas.
+    """
+    abiertas: list[tuple[int, int, list[str], list[dict]]] = []
+    listas: list[tuple[list[str], list[dict]]] = []
+    for fila in filas:
+        nuevas = []
+        inicio = None
+        for c, valor in enumerate(list(fila) + [None]):
+            lleno = isinstance(valor, str) and valor.strip() and numero(valor) is None and not fecha(valor)
+            if lleno and inicio is None:
+                inicio = c
+            elif not lleno and inicio is not None:
+                nombres = [normalizar(v) for v in fila[inicio:c]]
+                if _firma(nombres):
+                    nuevas.append((inicio, c, nombres, []))
+                inicio = None
+        if nuevas:
+            abiertas = [a for a in abiertas if not any(a[0] < n[1] and n[0] < a[1] for n in nuevas)] + nuevas
+            listas += [(n[2], n[3]) for n in nuevas]
+            continue
+        for desde, hasta, nombres, datos in abiertas:
+            valores = list(fila[desde:hasta])
+            if any(v not in (None, "") for v in valores):
+                datos.append(dict(zip(nombres, valores)))
+    return listas
+
+
+def _firma(nombres: list[str]) -> str | None:
+    """Qué tabla es, por sus encabezados."""
+    n = set(nombres)
+    if {"fecha", "comprobante", "neto gravado 21%", "iva 21%"} <= n:
+        return "ventas" if "cliente" in n else "compras"
+    if {"concepto", "modo", "importe"} <= n:
+        return "xubio_retper"
+    if "monto percibido" in n:
+        return "agip_per"
+    if "monto retenido" in n and "cuit" in n:
+        return "agip_ret"
+    if "importe ret./perc." in n and "impuesto" in n:
+        return "arca"
+    if "imprecaudporjuris" in n:
+        return "agip_banc"
+    return None
+
+
+def _movimiento(clase: str, tipo: str, impuesto, importe: float, *, origen="organismo", fecha_=None, cuit_="", nombre="", numero_="") -> dict:
+    return {"clase": clase, "origen": origen, "tipo": tipo, "impuesto": impuesto, "fecha": fecha_ or "",
+            "cuit": cuit_, "nombre": str(nombre or "").strip(), "numero": str(numero_ or "").strip(),
+            "importe": round(importe, 2)}
+
+
+def _comprobante(f: dict) -> dict | None:
+    cuando = fecha(f.get("fecha"))
+    if not cuando:
+        return None
+    def n(campo):
+        return numero(f.get(campo)) or 0.0
+    alicuotas = ("21", "10.5", "27", "5", "2.5")
+    return {
+        "fecha": cuando, "tipo": str(f.get("tipo") or "").strip(), "numero": str(f.get("comprobante") or "").strip(),
+        "nombre": str(f.get("cliente") or f.get("proveedor") or "").strip(), "cuit": cuit(f.get("cuit")),
+        "condicion": str(f.get("condicion iva") or "").strip(),
+        "neto": {a: n(f"neto gravado {a}%") for a in alicuotas if n(f"neto gravado {a}%")},
+        "iva": {a: n(f"iva {a}%") for a in alicuotas if n(f"iva {a}%")},
+        "retencion_iva": n("retencion iva"), "percepcion_iva": n("percepcion iva"),
+        "percepcion_iibb": n("percepcion iibb"), "internos": n("impuestos internos"),
+        "no_gravado": n("no gravado exento"), "total": n("total"),
+    }
+
+
+def _jurisdiccion_xubio(concepto: str):
+    c = normalizar(concepto)
+    if "ingresos brutos" not in c and "iibb" not in c:
+        return "IVA" if re.search(r"\biva\b", c) else None
+    nombres = {"caba": 901, "ciudad": 901, "capital": 901, "buenos aires": 902, "catamarca": 903, "cordoba": 904,
+               "corrientes": 905, "chaco": 906, "chubut": 907, "entre rios": 908, "formosa": 909, "jujuy": 910,
+               "la pampa": 911, "la rioja": 912, "mendoza": 913, "misiones": 914, "neuquen": 915, "rio negro": 916,
+               "salta": 917, "san juan": 918, "san luis": 919, "santa cruz": 920, "santa fe": 921,
+               "santiago": 922, "tierra del fuego": 923, "tucuman": 924}
+    return next((codigo for texto, codigo in nombres.items() if texto in c), None)
+
+
+def _tipo(texto: str) -> str | None:
+    t = normalizar(texto)
+    if "percep" in t:
+        return "percepcion"
+    if "retenc" in t:
+        return "retencion"
+    return None
+
+
+def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
+    if firma in ("ventas", "compras"):
+        salida.clases.add(firma)
+        getattr(salida, firma).extend(c for c in map(_comprobante, filas) if c)
+        return
+
+    if firma == "xubio_retper":
+        salida.clases.add(firma)
+        for f in filas:
+            importe, cuando = numero(f.get("importe")), fecha(f.get("fecha"))
+            if importe is None or not cuando or "sufrida" not in normalizar(f.get("modo")):
+                continue
+            concepto = f"{f.get('cuenta') or ''} {f.get('concepto') or ''}"
+            impuesto, tipo = _jurisdiccion_xubio(str(f.get("concepto") or "")), _tipo(concepto)
+            if "recaud" in normalizar(concepto) or "sircreb" in normalizar(concepto):
+                tipo = "recaudacion"
+            if impuesto is None or tipo is None:
+                salida.avisos.append(f"Xubio: no se reconoció el concepto «{f.get('concepto')}» ({importe:.2f}).")
+                continue
+            salida.movimientos.append(_movimiento(
+                firma, tipo, impuesto, importe, origen="xubio", fecha_=cuando, cuit_=cuit(f.get("cuit")),
+                nombre=f.get("organizacion"), numero_=f.get("comprobante")))
+        return
+
+    if firma == "arca":
+        propias: set[str] = set()
+        for f in filas:
+            importe = numero(f.get("importe ret./perc."))
+            agente = cuit(f.get("cuit agente ret./perc."))
+            if importe is None or not agente:
+                continue
+            # 767 SICORE-IVA y 216 SIRE-IVA. Ganancias u otros impuestos no van en esta liquidación.
+            # ARCA baja un archivo por impuesto: van en clases distintas para que uno no pise al otro.
+            clase = {767: "arca", 216: "arca_sire"}.get(int(numero(f.get("impuesto")) or 0))
+            if not clase:
+                salida.avisos.append(f"ARCA: se dejó afuera un importe de otro impuesto ({f.get('descripcion impuesto')}).")
+                continue
+            propias.add(clase)
+            salida.movimientos.append(_movimiento(
+                clase, _tipo(f.get("descripcion operacion")) or "retencion", "IVA", importe,
+                fecha_=fecha(f.get("fecha ret./perc.")), cuit_=agente,
+                nombre=f.get("denominacion o razon social"), numero_=f.get("numero comprobante")))
+        salida.clases |= propias or {"arca"}
+        return
+
+    # AGIP
+    campo, tipo = {"agip_per": ("monto percibido", "percepcion"), "agip_ret": ("monto retenido", "retencion"),
+                   "agip_banc": ("imprecaudporjuris", "recaudacion")}[firma]
+    clase = "sircreb" if firma == "agip_banc" else firma
+    salida.clases.add(clase)
+    for f in filas:
+        importe, agente = numero(f.get(campo)), cuit(f.get("cuit"))
+        # En la hoja Sircreb, debajo de lo de AGIP está pegado lo de ARBA: trae una fecha donde va el nombre.
+        if importe is None or not agente or fecha(f.get("razonsocial")):
+            continue
+        salida.movimientos.append(_movimiento(
+            clase, tipo, 901, importe, cuit_=agente, nombre=f.get("razon social") or f.get("razonsocial"),
+            fecha_=fecha(f.get("fecha percepcion") or f.get("fecha retencion") or f.get("fechapresentacion")),
+            numero_=f.get("n° comprobante") or f.get("no comprobante") or f.get("cbu")))
+
+
+# --- ARBA: descarga «para importar» -------------------------------------------------
+
+_ARBA = {"P": ("arba_per", "percepcion"), "R": ("arba_ret", "retencion"),
+         "B": ("arba_banc", "recaudacion"), "T": ("arba_tarj", "recaudacion")}
+_ARBA_VIEJO = re.compile(r"^(\d{11})\d{8}(\d{8})\d{4}\s+[\d.]+\s+(\d+\.\d{2})[A-Z]{1,2}\s*$")
+_ARBA_VIEJO_BANCO = re.compile(r"^(\d{11})(\d{8})\s+(\d+\.\d{2})\d{20,}\s*$")
+
+
+def _letra_arba(nombre: str) -> str | None:
+    """P, R, B o T según el nombre (…CP102026.TXT, planillaDeducciones…_P.xls) o el que le pone el bot."""
+    m = re.search(r"\d+C([PRBT])\d+", nombre.upper()) or re.search(r"DEDUCCIONES.*_([PRBT])\b", nombre.upper())
+    if m:
+        return m.group(1)
+    plano = normalizar(nombre)
+    for texto, letra in (("percep", "P"), ("retenc", "R"), ("bancar", "B"), ("tarjeta", "T")):
+        if texto in plano:
+            return letra
+    return None
+
+
+def _fila_arba(celdas: list) -> tuple[str, str, str, float] | None:
+    """(cuit, fecha, número, importe) de un renglón separado en campos."""
+    celdas = [c for c in celdas]
+    while celdas and celdas[-1] in (None, ""):
+        celdas.pop()
+    if len(celdas) < 4 or not cuit(celdas[0]) or not fecha(celdas[1]):
+        return None
+    importe = numero(celdas[-1])
+    if importe is None:
+        return None
+    punto, nro = (celdas[4], celdas[6]) if len(celdas) >= 11 else ("", "")
+    comprobante = f"{punto}-{nro}" if str(nro).strip() not in ("", "0") else str(celdas[5] if len(celdas) >= 11 else "").strip()
+    return cuit(celdas[0]), fecha(celdas[1]), comprobante, importe
+
+
+def _leer_arba_detalle(filas: list[list], clase: str, tipo: str, salida: Lectura) -> bool:
+    """El Excel de «Ver detalle»: trae encabezado, con una columna «Importe»."""
+    for i, encabezado in enumerate(filas):
+        nombres = [normalizar(v) for v in encabezado]
+        c_cuit = next((c for c, n in enumerate(nombres) if "cuit" in n), None)
+        if "importe" in nombres and c_cuit is not None:
+            break
+    else:
+        return False
+
+    def columna(*partes):
+        return next((c for c, n in enumerate(nombres) if any(p in n for p in partes)), None)
+
+    def valor(fila, c):
+        return fila[c] if c is not None and c < len(fila) else None
+
+    c_importe, c_fecha = nombres.index("importe"), columna("fecha")
+    c_nombre, c_numero = columna("razon", "denominacion", "nombre"), columna("comprobante", "numero")
+    for fila in filas[i + 1:]:
+        agente, importe, cuando = cuit(valor(fila, c_cuit)), numero(valor(fila, c_importe)), fecha(valor(fila, c_fecha))
+        if not agente and not cuando:
+            continue  # Total o renglón vacío.
+        if not agente or importe is None:
+            raise ArchivoInvalido(f"ARBA: no se entiende el renglón «{' '.join(str(c or '') for c in fila)[:80]}».")
+        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=agente,
+                                              nombre=valor(fila, c_nombre), numero_=valor(fila, c_numero)))
+    return True
+
+
+def _leer_arba(filas: list[list], letra: str, salida: Lectura) -> None:
+    clase, tipo = _ARBA[letra]
+    salida.clases.add(clase)
+    if _leer_arba_detalle(filas, clase, tipo, salida):
+        return
+    for fila in filas:
+        if not any(str(c or "").strip() for c in fila):
+            continue
+        dato = _fila_arba(fila)
+        if dato is None and len(fila) == 1:
+            linea = str(fila[0])
+            viejo = _ARBA_VIEJO.match(linea) or _ARBA_VIEJO_BANCO.match(linea)
+            if viejo:
+                dato = (viejo[1], fecha(viejo[2]), "", float(viejo[3]))
+        if dato is None:
+            # Un renglón que no se entiende no se puede saltear: cambiaría el importe a pagar.
+            raise ArchivoInvalido(f"ARBA: no se entiende el renglón «{' '.join(str(c or '') for c in fila)[:80]}».")
+        agente, cuando, nro, importe = dato
+        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=agente, numero_=nro))
+
+
+# --- SIRCREB (PDF) y SIRTAC (Excel o PDF) --------------------------------------------------
+
+_MONTO = r"-?\d{1,3}(?:\.\d{3})*,\d{2}|-?\d+[.,]\d{2}"
+_RENGLON = re.compile(r"^\s*(9[0-2]\d)\b(.*)$")
+
+
+def _texto_pdf(contenido: bytes) -> str:
+    import pypdfium2
+
+    try:
+        pdf = pypdfium2.PdfDocument(contenido)
+        return "\n".join(p.get_textpage().get_text_bounded() for p in pdf)
+    except pypdfium2.PdfiumError as e:
+        raise ArchivoInvalido("No se pudo abrir el PDF.") from e
+
+
+def _montos_por_jurisdiccion(clase: str, seccion: str, salida: Lectura) -> None:
+    """Cada jurisdicción es un código, un nombre y a veces el coeficiente; el importe lleva «$»."""
+    partes = re.split(r"\b(9[0-2]\d)\b(?=\s*[-–]?\s*[^\W\d])", seccion)
+    for codigo, resto in zip(partes[1::2], partes[2::2]):
+        montos = re.findall(rf"\$\s*({_MONTO})", resto) or re.findall(rf"(?<![\d.,])({_MONTO})(?![\d%])", resto)
+        if len(montos) > 1 and "$" not in resto:
+            raise ArchivoInvalido(f"{clase.upper()}: no queda claro cuál es el importe de {codigo}. Bajalo en Excel.")
+        if montos:
+            salida.movimientos.append(_movimiento(clase, "recaudacion", int(codigo), numero(montos[0]) or 0.0, nombre=clase.upper()))
+
+
+def _leer_sirtac_pdf(texto: str, salida: Lectura) -> None:
+    salida.clases.add("sirtac")
+    seccion = re.search(r"Distribuci[oó]n total por jurisdicci[oó]n(.*?)(?:\n\s*Total\b|Detalle de operaciones|$)",
+                        texto, re.DOTALL | re.IGNORECASE)
+    if not seccion:
+        raise ArchivoInvalido("El PDF de SIRTAC no trae la distribución por jurisdicción.")
+    _montos_por_jurisdiccion("sirtac", seccion[1], salida)
+
+
+def _leer_sircreb(texto: str, salida: Lectura) -> None:
+    salida.clases.add("sircreb")
+    seccion = re.search(r"Distribuci[oó]n y coeficientes por Jurisdicci[oó]n(.*?)(?:Jurisdicciones no inclu|$)",
+                        texto, re.DOTALL | re.IGNORECASE)
+    if not seccion:
+        if not re.search(r"no\s+fue\s+incluido", texto, re.IGNORECASE):
+            raise ArchivoInvalido("El PDF de SIRCREB no trae la distribución por jurisdicción.")
+        return
+    _montos_por_jurisdiccion("sircreb", seccion[1], salida)
+
+
+def _leer_sirtac(filas: list[list], salida: Lectura) -> None:
+    salida.clases.add("sirtac")
+    for titulo in ("monto distribuido", "monto retenido"):
+        for i, fila in enumerate(filas):
+            columna = next((c for c, v in enumerate(fila) if titulo in normalizar(v)), None)
+            if columna is None:
+                continue
+            for datos in filas[i + 1:]:
+                textos = [str(v).strip() for v in datos if v not in (None, "")]
+                if textos and normalizar(textos[0]).startswith("total"):
+                    break
+                codigo = next((int(m[1]) for v in textos if (m := _RENGLON.match(v)) and 901 <= int(m[1]) <= 924), None)
+                importe = numero(datos[columna]) if columna < len(datos) else None
+                if codigo and importe is not None:
+                    salida.movimientos.append(_movimiento("sirtac", "recaudacion", codigo, importe, nombre="SIRTAC"))
+            return
+    if any(_RENGLON.match(str(v)) for fila in filas for v in fila if v):
+        raise ArchivoInvalido("El Excel de SIRTAC no trae la columna «Monto Distribuido».")
+
+
+# --- Papel de trabajo FO 04-03 --------------------------------------------------------
+
+
+def _leer_papel(hojas: dict[str, list[list]], liq: list[list]) -> dict:
+    """Coeficientes, alícuotas, saldos y datos del cliente de la hoja «Liq»."""
+    def celda(fila: int, columna: int):
+        return liq[fila - 1][columna - 1] if len(liq) >= fila and len(liq[fila - 1]) >= columna else None
+
+    papel = {"cliente": "", "cuit": "", "vencimiento": None, "periodo_cabecera": None, "jurisdicciones": [],
+             "transporte": {"base": 0.0, "alicuota": 2.0},
+             "iva": {"ajuste_cf": 0.0, "saldo_tecnico": 0.0, "saldo_libre": 0.0, "compensaciones": 0.0}}
+    en_jurisdicciones = False
+    for i, fila in enumerate(liq, start=1):
+        rotulo = normalizar(fila[0]) if fila else ""
+        if rotulo.startswith("cliente"):
+            papel["cliente"] = str(celda(i, 2) or "").strip()
+        elif rotulo.startswith("cuit"):
+            papel["cuit"] = cuit(celda(i, 2))
+        elif rotulo.startswith("periodo"):
+            papel["periodo_cabecera"] = (fecha(celda(i, 2)) or "")[:7] or None
+        elif rotulo.startswith("vencimiento"):
+            papel["vencimiento"] = fecha(celda(i, 2))
+        elif rotulo == "jurisdiccion":
+            en_jurisdicciones = True
+        elif en_jurisdicciones and (m := re.match(r"(9[0-2]\d)\b", rotulo)):
+            # La segunda fila de CABA es la de transporte automotor: no lleva coeficiente propio.
+            if isinstance(celda(i, 2), str):
+                papel["transporte"]["alicuota"] = round((numero(celda(i, 8)) or 0.02) * 100, 4)
+                continue
+            dato = {"codigo": int(m[1]), "coeficiente": numero(celda(i, 2)) or 0.0,
+                    "alicuota": round((numero(celda(i, 8)) or 0.0) * 100, 4),
+                    "ajuste_base": numero(celda(i, 4)) or 0.0, "saldo_anterior": numero(celda(i, 15)) or 0.0}
+            if dato["coeficiente"] or dato["ajuste_base"] or dato["saldo_anterior"]:
+                papel["jurisdicciones"].append(dato)
+        elif rotulo.startswith("liquidacion iva"):
+            en_jurisdicciones = False
+        # Los saldos anteriores están entre «Saldo a Favor Per. Ant.» y «Saldo final».
+        if len(fila) > 4:
+            etiqueta = normalizar(celda(i, 4))
+            final_visto = any(normalizar(f[1]).startswith("saldo final") for f in liq[:i] if len(f) > 1)
+            valor = numero(celda(i, 5)) or 0.0
+            if etiqueta == "ajuste":
+                papel["iva"]["ajuste_cf"] = valor
+            elif etiqueta == "i parrafo" and not final_visto:
+                papel["iva"]["saldo_tecnico"] = valor
+            elif etiqueta == "ii parrafo" and not final_visto:
+                papel["iva"]["saldo_libre"] = valor
+            elif etiqueta == "compensaciones":
+                papel["iva"]["compensaciones"] = valor
+    # Base de la actividad de transporte (celda A40, sin rótulo).
+    papel["transporte"]["base"] = numero(celda(40, 1)) or 0.0
+    return papel
+
+
+def _leer_fo(hojas: dict[str, list[list]], nombre_liq: str) -> Lectura:
+    salida = Lectura()
+    for nombre, filas in hojas.items():
+        hoja = normalizar(nombre)
+        if not re.match(r"ventas|compras|per iibb|ret iibb|sircreb|ret y per", hoja):
+            continue
+        for nombres, datos in _tablas(filas):
+            _leer_tabla(_firma(nombres), datos, salida)
+        # Lo de ARBA está pegado sin encabezado: se reconoce por la forma del renglón.
+        letra = {"per iibb": "P", "ret iibb": "R", "sircreb": "B"}.get(hoja)
+        if letra:
+            renglones = []
+            for fila in filas:
+                for c, valor in enumerate(fila[:-3]):
+                    # Solo el texto pegado: las tablas con encabezado traen el CUIT en otra columna.
+                    if cuit(valor) and fecha(fila[c + 1]):
+                        largo = 11 if letra != "R" else 6
+                        renglones.append(fila[c:c + largo])
+                        break
+            _leer_arba(renglones, letra, salida)
+    # El papel trae todo: lo que figura «Sin Retenciones» está cargado y en cero.
+    salida.clases |= {"ventas", "compras", "agip_per", "agip_ret", "arba_per", "arba_ret", "arba_banc", "arca", "xubio_retper"}
+
+    salida.papel = _leer_papel(hojas, hojas[nombre_liq])
+    meses = Counter(c["fecha"][:7] for c in salida.ventas + salida.compras)
+    if not meses:
+        raise ArchivoInvalido("El papel de trabajo no tiene comprobantes en las hojas Ventas y Compras.")
+    salida.papel["periodo"] = meses.most_common(1)[0][0]
+    cabecera = salida.papel["periodo_cabecera"]
+    if cabecera and cabecera != salida.papel["periodo"]:
+        salida.avisos.append(
+            f"El encabezado del Excel dice período {cabecera[5:]}/{cabecera[:4]}, pero los comprobantes son de "
+            f"{salida.papel['periodo'][5:]}/{salida.papel['periodo'][:4]}. Se usó el de los comprobantes: revisá el vencimiento.")
+    return salida
+
+
+# --- Entrada --------------------------------------------------------------------------
+
+
+def _leer_zip(contenido: bytes) -> Lectura:
+    salida = Lectura()
+    with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+        archivos = [i for i in z.infolist() if not i.is_dir()]
+        if sum(i.file_size for i in archivos) > MAX_DESCOMPRIMIDO:
+            raise ArchivoInvalido("El archivo comprimido es demasiado grande.")
+        for info in archivos:
+            salida.sumar(leer(info.filename.rsplit("/", 1)[-1], z.read(info)))
+    return salida
+
+
+def leer(nombre: str, contenido: bytes) -> Lectura:
+    """Reconoce el archivo por lo que tiene adentro y lo lee."""
+    try:
+        return _leer(nombre, contenido)
+    except ArchivoInvalido:
+        raise
+    except Exception as e:
+        raise ArchivoInvalido("No se pudo leer: el archivo está dañado o no es del formato esperado.") from e
+
+
+def _leer(nombre: str, contenido: bytes) -> Lectura:
+    plano = normalizar(nombre)
+    if contenido[:4] == b"PK\x03\x04" and plano.endswith(".zip"):
+        return _leer_zip(contenido)
+
+    if re.match(r"agip - .*\.txt$|sifere web - |libro iva digital|.*\bf2002\b", plano):
+        raise NoHaceFalta("Este archivo no hace falta para la liquidación.")
+
+    salida = Lectura()
+    if contenido[:5] == b"%PDF-":
+        texto = _texto_pdf(contenido)
+        if plano.startswith("sirtac") or "distribucion total por jurisdiccion" in normalizar(texto):
+            _leer_sirtac_pdf(texto, salida)
+            return salida
+        if "sircreb" not in normalizar(texto) and "sircreb" not in plano:
+            raise ArchivoInvalido("El PDF no es el de SIRCREB ni el de SIRTAC.")
+        _leer_sircreb(texto, salida)
+        return salida
+
+    # ARBA puede informar un período sin movimientos con un archivo vacío.
+    if not contenido.strip() and _letra_arba(nombre):
+        salida.clases.add(_ARBA[_letra_arba(nombre)][0])
+        return salida
+
+    hojas = _hojas(nombre, contenido)
+    liq = next((h for h in hojas if re.match(r"liq\b", normalizar(h))), None)
+    if {"RetIIBB", "PerIIBB", "RetPerIVA"} <= set(hojas):
+        raise NoHaceFalta("Es el papel auxiliar que arma la app de escritorio: cargá los archivos con los que se hizo.")
+    if liq and any(normalizar(h).startswith("ventas") for h in hojas):
+        return _leer_fo(hojas, liq)
+
+    for filas in hojas.values():
+        for nombres, datos in _tablas(filas):
+            _leer_tabla(_firma(nombres), datos, salida)
+    if salida.clases:
+        return salida
+
+    todas = [f for filas in hojas.values() for f in filas]
+    if "sirtac" in plano:
+        _leer_sirtac(todas, salida)
+        return salida
+    if "arba" in plano or plano.startswith("planilladeducciones") or re.search(r"\d+c[prbt]\d+", plano) or (todas and (_fila_arba(todas[0]) or _ARBA_VIEJO.match(str(todas[0][0])))):
+        letra = _letra_arba(nombre)
+        if not letra:
+            raise ArchivoInvalido("Es de ARBA, pero el nombre no dice si son percepciones, retenciones o recaudaciones bancarias.")
+        _leer_arba(todas, letra, salida)
+        return salida
+    raise ArchivoInvalido("No se reconoce el archivo. Van los Libros IVA de Xubio, las descargas de AGIP, ARBA, ARCA, SIRCREB y SIRTAC, o el FO 04-03 completo.")
