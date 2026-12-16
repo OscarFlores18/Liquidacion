@@ -2,9 +2,60 @@
 
 from __future__ import annotations
 
-from playwright.sync_api import Page
+import re
+import time
+
+from playwright.sync_api import Error, Page
 
 from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, esperar_red, navegador
+
+ESPERA_INGRESO_S = 60
+_ERROR_INGRESO = re.compile(
+    r"incorrect|inv[aá]lid|no existe|no es v[aá]lid|bloquead|inhabilitad|vencid|no se pudo|error|intent[aeá]", re.I)
+_PIDE_PERSONA = re.compile(
+    r"robot|captcha|verific[aá]|c[oó]digo de|segundo factor|token|cambi(?:ar|o) (?:tu|de|la) (?:clave|contrase)|"
+    r"nueva clave|modificar clave|t[eé]rminos y condiciones|datos de contacto", re.I)
+# Lo que se ve en la pantalla de ingreso. Nunca lee el valor de un campo: ahí está la clave.
+_PANTALLA = r"""() => {
+  const visible = (e) => !!e.getClientRects().length;
+  const limpio = (t) => (t || '').replace(/\s+/g, ' ').trim();
+  return {
+    avisos: [...document.querySelectorAll('[role=alert], .alert, [class*=error], [class*=mensaje], [id*=msg i], .text-danger')]
+      .filter(visible).map((e) => limpio(e.innerText)).filter((t) => t && t.length < 300),
+    captcha: [...document.querySelectorAll('iframe, img')].some((e) => visible(e) && /captcha|challenges\.cloudflare/i.test(e.src + e.id)),
+    texto: limpio(document.body && document.body.innerText).slice(0, 600),
+    ingreso: location.host.startsWith('auth.'),
+  };
+}"""
+
+
+def _esperar(page: Page, pedido: Pedido, selector: str) -> None:
+    """Espera la próxima pantalla del ingreso y, si no llega, dice qué mostraba ARCA."""
+    inicio, avisado = time.monotonic(), False
+    while True:
+        pedido.seguir()
+        try:
+            page.locator(selector).first.wait_for(timeout=2000)
+            return
+        except Error:
+            if page.is_closed():
+                raise
+        try:
+            pantalla = page.evaluate(_PANTALLA)
+        except Error:  # Justo está cambiando de página.
+            if page.is_closed():
+                raise
+            continue
+        malo = next((a for a in pantalla["avisos"] if _ERROR_INGRESO.search(a)), None)
+        pide = pantalla["captcha"] or bool(_PIDE_PERSONA.search(pantalla["texto"]))
+        if malo and pantalla["ingreso"] and not pide:
+            raise FalloBot(f"ARCA no dejó entrar: «{malo}». Revisá el usuario y la clave fiscal en Clientes.")
+        if pide and not avisado:
+            avisado = True
+            que = "un captcha" if pantalla["captcha"] else "un paso extra"
+            pedido.paso(f"Pide {que}: completalo en la ventana de Chrome, sin cerrarla. El bot espera 5 minutos y sigue solo")
+        if time.monotonic() - inicio > (ESPERA_PERSONA_MS / 1000 if pide else ESPERA_INGRESO_S):
+            raise FalloBot(f"No se pudo entrar a ARCA. La pantalla decía: «{pantalla['texto'][:200]}».")
 
 
 def _entrar(page: Page, pedido: Pedido) -> None:
@@ -12,14 +63,10 @@ def _entrar(page: Page, pedido: Pedido) -> None:
     page.goto("https://auth.afip.gob.ar/contribuyente_/login.xhtml", timeout=60000)
     page.fill("id=F1:username", pedido.usuario)
     page.click("id=F1:btnSiguiente")
+    _esperar(page, pedido, "id=F1:password")
     page.fill("id=F1:password", pedido.clave)
     page.click("id=F1:btnIngresar")
-    buscador = page.locator("#buscadorInput")
-    try:
-        buscador.wait_for(timeout=30000)
-    except Exception:
-        pedido.paso("Pide algo más: resolvelo en la ventana de Chrome y el bot sigue solo")
-        buscador.wait_for(timeout=ESPERA_PERSONA_MS)
+    _esperar(page, pedido, "#buscadorInput")
     page.wait_for_timeout(1000)
 
 

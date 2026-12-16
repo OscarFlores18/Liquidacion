@@ -14,3 +14,5 @@ config*.json
 *.pdf
 *.zip
 .claude/
+# Descargas reales separadas del FO 04-03
+archivos-*/

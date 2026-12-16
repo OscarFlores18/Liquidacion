@@ -132,6 +132,35 @@ def test_zip_de_arba():
     assert [m["importe"] for m in lectura.movimientos] == [1500.25, 2500.75]
 
 
+def test_arba_de_ancho_fijo():
+    """El formato que baja hoy «Descarga para Importar» (datos inventados)."""
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, "w") as z:
+        z.writestr("30712345671CP9202620261216.txt",
+                   "0290230-50000001-523/09/20260000100000000000000000007FA000000001500,25\r\n"
+                   "0290230-50000001-524/09/20260000100000000000000000008CA00000000-100,25\r\n"
+                   "0290230-50000001-525/09/20260000100000000000000000009CA000000000050,00\r\n")
+        z.writestr("30712345671CB9202620261216.txt", "0490230-50000003-12026/091111111111111111111111CCP000000002500,75\r\n")
+    lectura = leer("ARBA - RP-30712345671-202609C.zip", salida.getvalue())
+    assert lectura.clases == {"arba_per", "arba_banc"}
+    assert [m["importe"] for m in lectura.movimientos] == [1500.25, -100.25, 50, 2500.75]
+    primero, banco = lectura.movimientos[0], lectura.movimientos[-1]
+    assert (primero["cuit"], primero["fecha"], primero["numero"]) == ("30500000015", "2026-09-23", "00001-00000007")
+    assert banco["impuesto"] == 902 and banco["fecha"] == "2026-09-01"
+    assert len(lectura.avisos) == 1 and "nota de crédito" in lectura.avisos[0]
+    with pytest.raises(ArchivoInvalido, match="no se entiende"):
+        leer("30712345671CP9202620261216.txt", b"0290230-50000001-523/09/2026XX\r\n")
+
+
+def test_xubio_sircreb_y_ganancias():
+    texto = ("Fecha;Cuenta;Concepto;Comprobante;Organización;CUIT;Modo;Importe\n"
+             "30/09/2026;Retención Ingresos Brutos Sufrida;SIRCREB Buenos Aires;1;UNO;30500000015;Sufrida;10,50\n"
+             "30/09/2026;Retención Ganancias Sufrida;Locación de Obras y/o Servicios;2;UNO;30500000015;Sufrida;20,50\n")
+    lectura = leer("Xubio.csv", texto.encode("latin-1"))
+    assert [(m["impuesto"], m["tipo"], m["importe"]) for m in lectura.movimientos] == [(902, "recaudacion", 10.5)]
+    assert not lectura.avisos
+
+
 def test_un_renglon_de_arba_que_no_se_entiende_frena():
     with pytest.raises(ArchivoInvalido, match="no se entiende"):
         leer("30712345671CP102026.TXT", b"30500000015;2026-10-07;F;A;1; ;1; ; ; ;10.00\nbasura;x;y\n")

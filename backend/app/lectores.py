@@ -271,7 +271,7 @@ def _comprobante(f: dict) -> dict | None:
 
 def _jurisdiccion_xubio(concepto: str):
     c = normalizar(concepto)
-    if "ingresos brutos" not in c and "iibb" not in c:
+    if not any(t in c for t in ("ingresos brutos", "iibb", "sircreb", "sirtac")):
         return "IVA" if re.search(r"\biva\b", c) else None
     nombres = {"caba": 901, "ciudad": 901, "capital": 901, "buenos aires": 902, "catamarca": 903, "cordoba": 904,
                "corrientes": 905, "chaco": 906, "chubut": 907, "entre rios": 908, "formosa": 909, "jujuy": 910,
@@ -303,6 +303,8 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
             if importe is None or not cuando or "sufrida" not in normalizar(f.get("modo")):
                 continue
             concepto = f"{f.get('cuenta') or ''} {f.get('concepto') or ''}"
+            if "ganancias" in normalizar(concepto):
+                continue  # No es IVA ni Ingresos Brutos.
             impuesto, tipo = _jurisdiccion_xubio(str(f.get("concepto") or "")), _tipo(concepto)
             if "recaud" in normalizar(concepto) or "sircreb" in normalizar(concepto):
                 tipo = "recaudacion"
@@ -357,6 +359,40 @@ _ARBA = {"P": ("arba_per", "percepcion"), "R": ("arba_ret", "retencion"),
          "B": ("arba_banc", "recaudacion"), "T": ("arba_tarj", "recaudacion")}
 _ARBA_VIEJO = re.compile(r"^(\d{11})\d{8}(\d{8})\d{4}\s+[\d.]+\s+(\d+\.\d{2})[A-Z]{1,2}\s*$")
 _ARBA_VIEJO_BANCO = re.compile(r"^(\d{11})(\d{8})\s+(\d+\.\d{2})\d{20,}\s*$")
+
+# Lo que baja hoy «Descarga para Importar»: ancho fijo, sin separadores y con coma decimal.
+# Empieza con el tipo de registro (2) y la jurisdicción (902); el importe ocupa los últimos 15 lugares.
+_ARBA_FIJO = re.compile(r"^\d{2}902(\d{2}-\d{8}-\d)(\d{2}/\d{2}/\d{4})(\d{5})(\d{20})([A-Z])([A-Z ])([\d-]{12},\d{2})\s*$")
+_ARBA_FIJO_BANCO = re.compile(r"^\d{2}902(\d{2}-\d{8}-\d)(\d{4})/(\d{2})(\d{22})[A-Z]{2}[A-Z]([\d-]{12},\d{2})\s*$")
+_ARBA_FIJO_INICIO = re.compile(r"^\d{2}902\d{2}-\d{8}-\d")
+
+
+def _importe_fijo(texto: str) -> float | None:
+    """«000000000441,14»; si es negativo, el signo puede venir delante o entre los ceros."""
+    m = re.fullmatch(r"0*(-?)(\d+),(\d{2})", texto)
+    return float(f"{m[1]}{m[2]}.{m[3]}") if m else None
+
+
+def _leer_arba_fijo(texto: str, letra: str, salida: Lectura) -> None:
+    clase, tipo = _ARBA[letra]
+    salida.clases.add(clase)
+    for linea in filter(str.strip, texto.splitlines()):
+        comprobante, banco = _ARBA_FIJO.match(linea), _ARBA_FIJO_BANCO.match(linea)
+        if comprobante:
+            agente, dia, punto, nro, letra_comprobante, _, monto = comprobante.groups()
+            cuando, numero_ = fecha(dia), f"{punto}-{int(nro):08d}"
+        elif banco:
+            agente, anio, mes, numero_, monto = banco.groups()
+            letra_comprobante, cuando = "", fecha(f"{anio}-{mes}-01")
+        else:
+            agente = cuando = monto = None
+        importe = _importe_fijo(monto) if monto else None
+        if importe is None or not cuando:
+            # Un renglón que no se entiende no se puede saltear: cambiaría el importe a pagar.
+            raise ArchivoInvalido(f"ARBA: no se entiende el renglón «{linea[:80]}».")
+        if letra_comprobante == "C" and importe > 0:
+            salida.avisos.append(f"ARBA: la nota de crédito {numero_} vino con importe positivo: revisá si tiene que restar.")
+        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=cuit(agente), numero_=numero_))
 
 
 def _letra_arba(nombre: str) -> str | None:
@@ -639,6 +675,11 @@ def _leer(nombre: str, contenido: bytes) -> Lectura:
     # ARBA puede informar un período sin movimientos con un archivo vacío.
     if not contenido.strip() and _letra_arba(nombre):
         salida.clases.add(_ARBA[_letra_arba(nombre)][0])
+        return salida
+
+    texto = contenido.decode("latin-1")
+    if _ARBA_FIJO_INICIO.match(texto) and _letra_arba(nombre):
+        _leer_arba_fijo(texto, _letra_arba(nombre), salida)
         return salida
 
     hojas = _hojas(nombre, contenido)

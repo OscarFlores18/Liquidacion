@@ -74,6 +74,10 @@ def _correr(liq: dict, cliente: dict, sitios: list[str]) -> None:
             except (FalloBot, ArchivoInvalido, almacen.NoExiste) as e:
                 _marcar(sitio, "error", str(e.args[0]))
             except Exception as e:
+                if type(e).__name__ == "TargetClosedError":
+                    _marcar(sitio, "error", "Se cerró la ventana de Chrome antes de terminar. "
+                                            "Probá de nuevo y dejala abierta hasta que el bot la cierre.")
+                    continue
                 # El detalle técnico puede traer lo que se escribió en el formulario: no se muestra.
                 _marcar(sitio, "error", f"{SITIOS[sitio][0]} no respondió como se esperaba ({type(e).__name__}). "
                                         "Probá de nuevo o cargá el archivo a mano.")
