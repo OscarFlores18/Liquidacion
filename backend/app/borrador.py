@@ -576,7 +576,7 @@ def _tramos(filas: list[int]) -> list[tuple[int, int]]:
 def escribir(wb: Workbook, h: Hoja):
     """Pasa una hoja a un Excel, con fórmulas, formatos y logo."""
     hoja = wb.create_sheet(h.nombre)
-    hoja.sheet_view.showGridLines = False
+    hoja.sheet_view.showGridLines = True
     for (f, c), x in h.celdas.items():
         celda = hoja.cell(f, c, x.valor)
         if x.texto:

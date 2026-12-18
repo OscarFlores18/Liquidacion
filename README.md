@@ -22,7 +22,7 @@ Abre http://localhost:4230. La primera vez instala las dependencias. Necesita Py
       **Vista previa** muestra el archivo y lo que se tomó de él.
    2. **Revisión**: lo que hay que corregir, con el motivo y cómo se arregla, y el informe de Xubio comparado con
       lo que informan AGIP, ARBA y ARCA.
-   3. **Cálculo**: Ingresos Brutos, IVA, asientos, saldos anteriores de IVA y vencimiento.
+   3. **Cálculo**: Ingresos Brutos, IVA, asientos y saldos anteriores de IVA.
    4. **Excel**: el FO 04-03 (Ventas, Compras, Liq, Per IIBB, Ret IIBB, Sircreb y Ret y Per AFIP) y el borrador en
       pantalla, y los dos para bajar con fórmulas. En las hojas de percepciones y retenciones, la columna «Control»
       dice si cada renglón está en Xubio y en el organismo. «Comparar con mi
@@ -54,7 +54,7 @@ se carga, y una descarga fallida no pisa lo que ya estaba bien.
 | Informe de retenciones y percepciones | Xubio, Impuestos | Opcional: control contra los organismos |
 
 Se puede soltar la carpeta que arma la app de escritorio: lo que no hace falta o está repetido se saltea.
-Los coeficientes, las alícuotas, el vencimiento y los saldos del primer mes se cargan a mano.
+Los coeficientes, las alícuotas y los saldos del primer mes se cargan a mano.
 
 Al crear un mes, los saldos a favor se toman del mes anterior si está cargado.
 

@@ -88,10 +88,14 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
                         <span class="sr-only">{{ l.periodo | periodo }}. </span>
                         @if (deTodos()) { <span class="nc-nombre">{{ l.cliente }}</span> }
                         <span class="mf-badge" [class]="'mf-badge-' + l.estado">{{ textoDe(l) }}</span>
-                        <span class="mf-tenue block text-xs">
-                          @if (l.faltan) { Modificada el {{ l.modificada.slice(0, 10) | fecha }} }
-                          @else { IIBB {{ l.iibb_a_pagar ? 'a pagar' : 'a favor' }} {{ l.iibb_a_pagar || l.iibb_a_favor | importe }} · IVA {{ ivaAFavor(l) ? 'a favor' : 'a pagar' }} {{ l.iva_a_pagar || l.iva_a_favor | importe }} }
-                        </span>
+                        @if (l.faltan) {
+                          <span class="mf-tenue block text-xs">Modificada el {{ l.modificada.slice(0, 10) | fecha }}</span>
+                        } @else {
+                          <span class="in-saldos">
+                            <span class="in-saldo" [class.in-favor]="!l.iibb_a_pagar"><span>IIBB {{ l.iibb_a_pagar ? 'a pagar' : 'a favor' }}</span> <strong>$ {{ l.iibb_a_pagar || l.iibb_a_favor | importe }}</strong></span>
+                            <span class="in-saldo" [class.in-favor]="ivaAFavor(l)"><span>IVA {{ ivaAFavor(l) ? 'a favor' : 'a pagar' }}</span> <strong>$ {{ l.iva_a_pagar || l.iva_a_favor | importe }}</strong></span>
+                          </span>
+                        }
                       </span>
                     </button>
                     <a class="mf-btn mf-btn-suave mf-btn-mini" [routerLink]="['/liquidaciones', l.id]" [attr.aria-label]="'Abrir ' + (l.periodo | periodo) + ' de ' + l.cliente">Abrir</a>

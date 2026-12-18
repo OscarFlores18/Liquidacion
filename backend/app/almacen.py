@@ -232,16 +232,6 @@ def con_detalle(liq: dict) -> dict:
     return {**liq, "movimientos": movimientos}
 
 
-def ventas_del_anio(liq: dict) -> dict[int, tuple[float, float]]:
-    """(neto, IVA) de ventas de los meses anteriores del mismo año que ya están en la página."""
-    salida = {}
-    for ruta in sorted((DATOS / "liquidaciones").glob(f"{liq['cliente_id']}_{liq['periodo'][:4]}-*.json")):
-        otra = _leer(ruta, None)
-        if otra and otra["periodo"] < liq["periodo"] and otra["comprobantes"]["ventas"]:
-            salida[int(otra["periodo"][5:])] = tuple(round(sum(sum(v[k].values()) for v in otra["comprobantes"]["ventas"]), 2) for k in ("neto", "iva"))
-    return salida
-
-
 def quitar(liq: dict, clase: str) -> dict:
     if clase in ("ventas", "compras"):
         liq["comprobantes"][clase] = []

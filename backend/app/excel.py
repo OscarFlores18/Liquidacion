@@ -11,12 +11,10 @@ from openpyxl import Workbook
 from . import hoja_liq, hojas_fo
 from .borrador import Hoja, escribir, guardar, pintar
 
-Anio = dict[int, tuple[float, float]]
 
-
-def libro_para_ver(liq: dict, anio: Anio | None = None) -> list[Hoja]:
+def libro_para_ver(liq: dict) -> list[Hoja]:
     """La hoja «Liq» primero y, atrás, las de detalle."""
-    detalle, ventas, compras, sumar = hojas_fo.armar(liq, anio)
+    detalle, ventas, compras, sumar = hojas_fo.armar(liq)
     return [hoja_liq.armar(liq, ventas, compras, sumar), *detalle]
 
 
@@ -26,15 +24,15 @@ def _en_orden(libro: list[Hoja]) -> list[Hoja]:
     return [ventas, compras, liq, *resto]
 
 
-def vista(liq: dict, anio: Anio | None = None) -> list[dict]:
+def vista(liq: dict) -> list[dict]:
     """Las hojas como las muestra la página, con las fórmulas ya resueltas."""
-    return pintar(_en_orden(libro_para_ver(liq, anio)))
+    return pintar(_en_orden(libro_para_ver(liq)))
 
 
-def generar(liq: dict, anio: Anio | None = None) -> bytes:
+def generar(liq: dict) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
-    for h in _en_orden(libro_para_ver(liq, anio)):
+    for h in _en_orden(libro_para_ver(liq)):
         hoja = escribir(wb, h)
         if h.nombre.startswith(("Ventas", "Compras")):
             hoja.freeze_panes = "A6"

@@ -1083,12 +1083,6 @@ h2.mf-titulo-pantalla {
   align-items: end;
 }
 
-.lq-campos {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 240px));
-  gap: 12px;
-}
-
 .lq-dos {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 170px 170px;
@@ -1451,7 +1445,11 @@ app-zona {
   height: 20px;
 }
 
+/* Las líneas de la cuadrícula van de fondo: como en Excel, una celda pintada o con borde propio las tapa. */
 .pl-hoja td {
+  background:
+    linear-gradient(#d0d4da, #d0d4da) right / 1px 100% no-repeat,
+    linear-gradient(#d0d4da, #d0d4da) bottom / 100% 1px no-repeat;
   padding: 1px 4px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1610,6 +1608,7 @@ app-zona {
 
 .vs-cruda td,
 .vs-cruda th {
+  border: 1px solid #d0d4da;
   padding: 3px 8px;
   white-space: nowrap;
 }
@@ -3039,6 +3038,41 @@ app-dos-hojas {
 .in-activa:hover {
   border-color: var(--color-acento);
   background: var(--color-panel);
+}
+
+/* Lo que hay que pagar o queda a favor: lo primero que se busca en el historial. */
+.in-saldos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.in-saldo {
+  display: grid;
+  flex: 1 1 130px;
+  max-width: 200px;
+  padding: 4px 10px;
+  border: 1px solid #bfd3fb;
+  border-radius: 8px;
+  background: #eaf1ff;
+  color: var(--color-acento-texto);
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.in-saldo strong {
+  font-size: 1.02rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.in-favor {
+  border-color: var(--color-ok-borde);
+  background: var(--color-ok-suave);
+  color: var(--color-ok-texto);
 }
 
 .in-mes {

@@ -306,18 +306,6 @@
           <p class="mf-ayuda mt-3">Interés por {{ r.iibb.dias_mora }} días de mora, con las tasas diarias que trae el FO 04-03. Confirmá que sigan vigentes.</p>
         }
       </section>
-
-      <section class="mf-panel">
-        <div class="mf-panel-titulo"><h2>Fechas y transporte</h2><span class="mf-sub">El transporte automotor en CABA (492299) tributa con otra alícuota y se descuenta de la base general</span></div>
-        <div class="lq-campos">
-          <label class="mf-campo"><span>Vencimiento</span>
-            <input class="mf-input" type="date" [value]="l.vencimiento ?? ''" (change)="cambiar({ vencimiento: $any($event.target).value || null })" /></label>
-          <label class="mf-campo"><span>Pago fuera de término</span>
-            <input class="mf-input" type="date" [value]="l.fecha_pago ?? ''" (change)="cambiar({ fecha_pago: $any($event.target).value || null })" /></label>
-          <div class="mf-campo"><span>Base de transporte</span><app-importe etiqueta="Base de transporte" [valor]="l.transporte.base" (cambio)="cambiarTransporte({ base: $event })" /></div>
-          <div class="mf-campo"><span>Alícuota %</span><app-importe etiqueta="Alícuota de transporte" [decimales]="4" [valor]="l.transporte.alicuota" (cambio)="cambiarTransporte({ alicuota: $event })" /></div>
-        </div>
-      </section>
     }
 
     @case ('iva') {

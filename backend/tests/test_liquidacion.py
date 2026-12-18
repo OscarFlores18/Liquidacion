@@ -626,12 +626,10 @@ def test_comparar_con_un_excel():
 
 
 def test_los_avisos_dicen_que_hacer():
-    r = calculo.calcular(liquidacion(vencimiento="2026-10-15", fecha_pago="2023-02-22", iva={"saldo_tecnico": 0.21}))
+    r = calculo.calcular(liquidacion(iva={"saldo_tecnico": 0.21}))
     avisos = {c["titulo"]: c for c in r["controles"] if c["nivel"] != "ok"}
     assert all(c["hacer"] for c in avisos.values())
-    texto = " | ".join(avisos)
-    for parte in ("centavos", "vencimiento (15/10/2026)", "fecha de pago (22/02/2023)"):
-        assert parte in texto
+    assert any("centavos" in titulo for titulo in avisos)
 
 
 def test_un_agente_en_varios_renglones_coincide():
@@ -678,6 +676,7 @@ def test_los_importes_entran_en_su_columna():
     liq["comprobantes"]["ventas"][0]["neto"]["21"] = 1234567890.12
     for datos in (excel.generar(liq), borrador.excel(liq, calculo.calcular(liq))):
         for hoja in openpyxl.load_workbook(io.BytesIO(datos), data_only=True):
+            assert hoja.sheet_view.showGridLines is not False  # con sus líneas, como cualquier Excel
             unidas = {c.coord for c in hoja.merged_cells.ranges}
             for celda in (x for fila in hoja.iter_rows() for x in fila):
                 if isinstance(celda.value, (int, float)) and "#,##0.00" in celda.number_format and celda.coordinate not in unidas:
@@ -828,11 +827,7 @@ def test_lo_cargado_antes_se_completa_con_su_archivo(tmp_path):
     assert "datos" not in almacen.con_detalle(liq)["movimientos"][0] and excel.generar(liq)
 
 
-def test_las_ventas_de_los_meses_anteriores():
-    liq = almacen.liquidacion(importar()["id"])
-    almacen.guardar_liquidacion({**liq, "id": liq["id"].replace("2026-10", "2026-09"), "periodo": "2026-09"})
-    anio = almacen.ventas_del_anio(liq)
-    assert anio == {9: (100000.0, 21000.0)}
-    h = valores(excel.generar(liq, anio))["Ventas 102026"]
-    meses = {h[f"G{f}"].value: h[f"H{f}"].value for f in range(1, h.max_row + 1)}
-    assert meses["Sept"] == meses["Oct"] == 100000 and meses["Ago"] is None
+def test_ventas_no_lleva_la_lista_de_meses():
+    hoja = valores(excel.generar(almacen.liquidacion(importar()["id"])))["Ventas 102026"]
+    textos = {c.value for fila in hoja.iter_rows() for c in fila if isinstance(c.value, str)}
+    assert "control" in textos and not textos & {"Ene", "Sept", "Oct"}

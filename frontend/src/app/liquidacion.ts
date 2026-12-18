@@ -149,10 +149,6 @@ export class PantallaLiquidacion {
     this.cambiar({ iva: { ...this.liq()!.iva, ...parte } });
   }
 
-  protected cambiarTransporte(parte: Partial<Manual['transporte']>): void {
-    this.cambiar({ transporte: { ...this.liq()!.transporte, ...parte } });
-  }
-
   protected nombreJurisdiccion(codigo: number): string {
     return JURISDICCIONES.find(([c]) => c === codigo)?.[1] ?? String(codigo);
   }

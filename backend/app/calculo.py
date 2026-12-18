@@ -366,13 +366,6 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
     if chicos:
         agregar("aviso", "Hay un saldo anterior de centavos", "; ".join(f"{n}: {pesos(v)}" for n, v in chicos) + ". Cambia lo que hay que pagar.",
                 "Parece cargado por error. Si el mes anterior no dejó saldo, poné 0 en Cálculo.")
-    vence, pago = liq.get("vencimiento"), liq.get("fecha_pago")
-    if vence and vence[:7] <= periodo:
-        agregar("aviso", f"El vencimiento ({_dia(vence)}) no es posterior al mes que se liquida", f"{periodo[5:]}/{periodo[:4]} vence al mes siguiente.",
-                "Corregí la fecha de vencimiento en Cálculo, Ingresos Brutos.")
-    if pago and pago[:7] <= periodo:
-        agregar("aviso", f"La fecha de pago ({_dia(pago)}) es anterior al cierre del mes", "Con esa fecha no se calcula interés por mora.",
-                "Si se paga en término, borrala. Si no, poné la fecha real de pago.")
     for clase in sorted({m["clase"] for m in liq["movimientos"] if m["origen"] == "organismo" and m["tipo"] != "recaudacion"}):
         fuera = [m for m in liq["movimientos"] if m["clase"] == clase and m["fecha"] and not m["fecha"].startswith(periodo)]
         if fuera:

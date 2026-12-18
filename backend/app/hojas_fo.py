@@ -28,7 +28,6 @@ AGIP_BANCO = ["cuit", "razonSocial", "fechaPresentacion", "importeCR", "importeR
 ARCA = ["CUIT Agente Ret./Perc.", "Denominación o Razón Social", "Impuesto", "Descripción Impuesto", "Régimen", "Descripción Régimen",
         "Fecha Ret./Perc.", "Número Certificado", "Descripción Operación", "Importe Ret./Perc.", "Número Comprobante", "Fecha Comprobante",
         "Descripción Comprobante", "Fecha Registración DJ Ag.Ret."]
-MESES = ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sept", "Oct", "Nov", "Dic")
 _TIPO = {"percepcion": "Percepción", "retencion": "Retención", "recaudacion": "Recaudación"}
 
 
@@ -59,7 +58,7 @@ def _usadas(filas: list[dict], siempre: tuple[str, ...]) -> list[tuple[str, str]
     return [(a, c) for a, c in _COLUMNAS_LIBRO if a in siempre or any(f["neto"].get(a) or f["iva"].get(a) for f in filas)]
 
 
-def ventas(liq: dict, mes: str, anio: dict[int, tuple[float, float]]) -> tuple[Hoja, dict[str, str]]:
+def ventas(liq: dict, mes: str) -> tuple[Hoja, dict[str, str]]:
     filas = liq["comprobantes"]["ventas"]
     h, t, refs = _hoja_libro(f"Ventas {mes}", "Cliente", filas)
     alicuotas = _usadas(filas, ("21", "10.5"))
@@ -89,16 +88,6 @@ def ventas(liq: dict, mes: str, anio: dict[int, tuple[float, float]]) -> tuple[H
     h.poner(f"{tot}{ng}", f"=U{t}", formato="dos")
     h.poner(f"{tot}{con + 3}", f"={tot}{ng}", formato="dos")
     h.poner(f"{tot}{con + 4}", f"=SUM({tot}{con + 1}:{tot}{con + 3})", "suma", "dos")
-    # Las ventas del año: el mes sale de esta hoja y los anteriores, de las liquidaciones guardadas.
-    numero_mes = int(liq["periodo"][5:])
-    h.poner(f"H{con + 7}", "Neto", "centro")
-    h.poner(f"I{con + 7}", "IVA", "centro")
-    for i, nombre in enumerate(MESES[:numero_mes], start=1):
-        f = con + 7 + i
-        neto, iva = (f"={tot}{con + 1}", f"={tot}{con + 2}") if i == numero_mes else anio.get(i, (None, None))
-        h.poner(f"G{f}", nombre)
-        h.poner(f"H{f}", neto, formato="dos")
-        h.poner(f"I{f}", iva, formato="dos")
     return h, refs
 
 
@@ -495,12 +484,12 @@ def iva(movs: list[dict], mes: str, refs: dict) -> Hoja:
     return h
 
 
-def armar(liq: dict, anio: dict[int, tuple[float, float]] | None = None) -> tuple[list[Hoja], dict, dict, object]:
+def armar(liq: dict) -> tuple[list[Hoja], dict, dict, object]:
     """(hojas, totales de ventas, totales de compras, sumar): lo que necesita la hoja «Liq» para sus fórmulas."""
     mes = liq["periodo"][5:] + liq["periodo"][:4]
     movs = liq["movimientos"]
     nombres = {m["cuit"]: m["nombre"] for m in movs if m["nombre"] and m["cuit"]}
-    hoja_v, refs_v = ventas(liq, mes, anio or {})
+    hoja_v, refs_v = ventas(liq, mes)
     hoja_c, refs_c = compras(liq, mes)
     refs: dict = {}
     detalle = [percepciones_iibb(movs, nombres, refs), retenciones_iibb(movs, nombres, refs), recaudaciones(movs, nombres, refs),

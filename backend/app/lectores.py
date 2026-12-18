@@ -683,7 +683,7 @@ def _leer_fo(hojas: dict[str, list[list]], nombre_liq: str) -> Lectura:
     if cabecera and cabecera != salida.papel["periodo"]:
         salida.avisos.append(
             f"El encabezado del Excel dice período {cabecera[5:]}/{cabecera[:4]}, pero los comprobantes son de "
-            f"{salida.papel['periodo'][5:]}/{salida.papel['periodo'][:4]}. Se usó el de los comprobantes: revisá el vencimiento.")
+            f"{salida.papel['periodo'][5:]}/{salida.papel['periodo'][:4]}. Se usó el de los comprobantes.")
     return salida
 
 

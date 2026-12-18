@@ -420,7 +420,7 @@ def _con_archivos(id_: str) -> dict:
 @app.get("/api/liquidaciones/{id_}/liq")
 def ver_liq(id_: str):
     liq = almacen.con_detalle(_con_archivos(id_))
-    return _json(excel.vista(liq, almacen.ventas_del_anio(liq)))
+    return _json(excel.vista(liq))
 
 
 @app.post("/api/liquidaciones/{id_}/comparar")
@@ -461,7 +461,7 @@ def bajar_borrador(id_: str):
 @app.get("/api/liquidaciones/{id_}/excel")
 def bajar_excel(id_: str):
     liq = almacen.con_detalle(_con_archivos(id_))
-    return Response(excel.generar(liq, almacen.ventas_del_anio(liq)),
+    return Response(excel.generar(liq),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
