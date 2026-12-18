@@ -419,8 +419,8 @@ def _con_archivos(id_: str) -> dict:
 
 @app.get("/api/liquidaciones/{id_}/liq")
 def ver_liq(id_: str):
-    liq = _con_archivos(id_)
-    return _json(excel.vista(liq, calculo.calcular(liq)))
+    liq = almacen.con_detalle(_con_archivos(id_))
+    return _json(excel.vista(liq, almacen.ventas_del_anio(liq)))
 
 
 @app.post("/api/liquidaciones/{id_}/comparar")
@@ -441,7 +441,7 @@ async def probar(archivo: Annotated[UploadFile, File()]):
 async def bajar_prueba(archivo: Annotated[UploadFile, File()]):
     lectura, _ = await _recibir(archivo)
     liq = comparar.solo_del_archivo(archivo.filename or "el Excel", lectura)
-    return Response(excel.generar(liq, calculo.calcular(liq)),
+    return Response(excel.generar(liq),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
@@ -460,8 +460,8 @@ def bajar_borrador(id_: str):
 
 @app.get("/api/liquidaciones/{id_}/excel")
 def bajar_excel(id_: str):
-    liq = _con_archivos(id_)
-    return Response(excel.generar(liq, calculo.calcular(liq)),
+    liq = almacen.con_detalle(_con_archivos(id_))
+    return Response(excel.generar(liq, almacen.ventas_del_anio(liq)),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 

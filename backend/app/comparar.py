@@ -39,8 +39,7 @@ def _solo_en_uno(a: list[dict], b: list[dict], clave) -> tuple[list[dict], list[
 
 def _tomados(liq: dict, impuesto, tipo: str) -> list[dict]:
     clases = {m["clase"] for m in liq["movimientos"]}
-    return [m for m in liq["movimientos"] if m["origen"] == "organismo" and m["impuesto"] == impuesto and m["tipo"] == tipo
-            and not (impuesto == 902 and calculo.MISMO_DINERO.get(m["clase"]) in clases)]
+    return [m for m in liq["movimientos"] if m["impuesto"] == impuesto and m["tipo"] == tipo and calculo.se_toma(m, clases)]
 
 
 def _renglon(x: dict) -> dict:
@@ -127,9 +126,9 @@ def _rotulo(hoja: borrador.Hoja, f: int, c: int) -> str:
 _TOLERANCIA = {"coef": 0.00005, "pct": 0.00005, "gral": 0.0000005}
 
 
-def lado_a_lado(liq: dict, resultado: dict, filas: list[list]) -> dict:
+def lado_a_lado(liq: dict, filas: list[list]) -> dict:
     """La hoja «Liq» de la página y la del Excel, recuadro por recuadro."""
-    libro = excel.libro_para_ver(liq, resultado)
+    libro = excel.libro_para_ver(liq)
     mia = libro[0]
     calculadora = borrador.Calculadora(libro)
     alto, ancho = mia.alto, len(mia.anchos)
@@ -196,11 +195,11 @@ def probar(nombre: str, contenido: bytes, lectura: Lectura) -> dict:
     r = calculo.calcular(liq)
     filas = _hoja_liq(nombre, contenido)
     # El archivo que se bajaría: se arma y se vuelve a leer. Tiene que dar lo mismo.
-    releido = calculo.calcular(solo_del_archivo("armado.xlsx", leer("armado.xlsx", excel.generar(liq, r))))
+    releido = calculo.calcular(solo_del_archivo("armado.xlsx", leer("armado.xlsx", excel.generar(liq))))
     return {
         "archivo": nombre, "causas": [], "resultados": [], "manual": None, "mismas_cuentas": True, "cuentas_comprobadas": True,
         "errores_excel": _no_dan(r, _resultados_de_la_planilla(filas)) + lectura.avisos + _errores_de_la_planilla(filas),
-        "hojas": lado_a_lado(liq, r, filas),
+        "hojas": lado_a_lado(liq, filas),
         "prueba": {
             "cliente": liq["cliente"], "cuit": liq["cuit"], "periodo": liq["periodo"],
             "ventas": len(lectura.ventas), "compras": len(lectura.compras), "movimientos": sum(m["origen"] == "organismo" for m in lectura.movimientos),
@@ -300,6 +299,6 @@ def comparar(liq: dict, nombre: str, contenido: bytes, lectura: Lectura) -> dict
         "archivo": nombre, "causas": causas, "mismas_cuentas": not distintos, "cuentas_comprobadas": bool(escrito),
         "resultados": [{"titulo": t, "pagina": a, "excel": b, "igual": abs(a - b) <= CENTAVO} for t, a, b in resultados],
         "errores_excel": distintos + lectura.avisos + _errores_de_la_planilla(filas),
-        "hojas": lado_a_lado(liq, r, filas),
+        "hojas": lado_a_lado(liq, filas),
         "manual": {k: otra[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento")},
     }

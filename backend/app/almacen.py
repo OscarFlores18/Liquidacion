@@ -14,7 +14,7 @@ import uuid
 from datetime import date, datetime
 from pathlib import Path
 
-from . import calculo
+from . import calculo, lectores
 from .periodos import mes_anterior
 
 DATOS = Path(os.environ.get("LIQUIDACION_DATOS") or Path(__file__).resolve().parents[1] / "datos")
@@ -152,12 +152,16 @@ def liquidaciones() -> list[dict]:
         if not liq:
             continue
         r = calculo.calcular(liq)
+        # Sin todos los archivos los controles no dicen nada: lo que importa es qué falta.
+        problemas = [{"nivel": "error", "titulo": f"Falta cargar {calculo.TITULOS[c]}"} for c in r["faltan"]] \
+            or [{k: c[k] for k in ("nivel", "titulo")} for c in r["controles"] if c["nivel"] != "ok"]
         salida.append({
             **{k: liq[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo", "vencimiento", "modificada")},
             "base": r["base"], "iibb_a_pagar": r["iibb"]["total"]["a_pagar"],
             "iibb_a_favor": r["iibb"]["total"]["a_favor"], "iva_a_pagar": r["iva"]["a_pagar"],
             "iva_a_favor": r["iva"]["saldo_tecnico"] + r["iva"]["saldo_libre"],
-            "pendientes": sum(c["nivel"] != "ok" for c in r["controles"]),
+            # Vienen primero los errores: el primero da el color.
+            "estado": problemas[0]["nivel"] if problemas else "ok", "problemas": problemas,
             "faltan": len(r["faltan"]),
         })
     return sorted(salida, key=lambda x: (x["periodo"], x["modificada"]), reverse=True)
@@ -205,6 +209,37 @@ def incorporar(liq: dict, nombre: str, lectura, original: str | None = None) -> 
         liq["archivos"].append({"clase": clase, "nombre": nombre, "cantidad": cantidad, "cargado": ahora, "original": original})
     liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] != nombre] + [{"archivo": nombre, "texto": t} for t in lectura.avisos]
     return liq
+
+
+def con_detalle(liq: dict) -> dict:
+    """La liquidación con todas las columnas de cada descarga, para armar las hojas. No se guarda.
+
+    Las que se cargaron antes de que se guardaran esas columnas se completan con el archivo original.
+    """
+    movimientos = liq["movimientos"]
+    firma = lambda ms: sorted((m["cuit"], m["fecha"], m["impuesto"] == "IVA", str(m["impuesto"]), m["tipo"], m["importe"]) for m in ms)  # noqa: E731
+    for clase in {m["clase"] for m in movimientos if "datos" not in m}:
+        guardado = original(liq, clase)
+        if not guardado:
+            continue
+        try:
+            completos = [m for m in lectores.leer(*guardado).movimientos if m["clase"] == clase]
+        except ValueError:
+            continue
+        # Solo si es exactamente lo mismo: el Excel no puede decir otra cosa que la página.
+        if firma(completos) == firma(m for m in movimientos if m["clase"] == clase):
+            movimientos = [m for m in movimientos if m["clase"] != clase] + completos
+    return {**liq, "movimientos": movimientos}
+
+
+def ventas_del_anio(liq: dict) -> dict[int, tuple[float, float]]:
+    """(neto, IVA) de ventas de los meses anteriores del mismo año que ya están en la página."""
+    salida = {}
+    for ruta in sorted((DATOS / "liquidaciones").glob(f"{liq['cliente_id']}_{liq['periodo'][:4]}-*.json")):
+        otra = _leer(ruta, None)
+        if otra and otra["periodo"] < liq["periodo"] and otra["comprobantes"]["ventas"]:
+            salida[int(otra["periodo"][5:])] = tuple(round(sum(sum(v[k].values()) for v in otra["comprobantes"]["ventas"]), 2) for k in ("neto", "iva"))
+    return salida
 
 
 def quitar(liq: dict, clase: str) -> dict:

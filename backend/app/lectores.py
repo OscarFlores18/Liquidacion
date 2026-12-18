@@ -211,6 +211,8 @@ def _tablas(filas: list[list]):
         inicio = None
         for c, valor in enumerate(list(fila) + [None]):
             lleno = isinstance(valor, str) and valor.strip() and numero(valor) is None and not fecha(valor)
+            # Las columnas «Control» no son de ninguna tabla: separan la de un lado de la del otro.
+            lleno = lleno and not normalizar(valor).startswith("control")
             if lleno and inicio is None:
                 inicio = c
             elif not lleno and inicio is not None:
@@ -244,13 +246,23 @@ def _firma(nombres: list[str]) -> str | None:
         return "arca"
     if "imprecaudporjuris" in n:
         return "agip_banc"
+    for clase in ("sircreb", "sirtac"):
+        if {"codigo", f"importe {clase}"} <= n:
+            return clase
+    if {"cuit agente", "importe tarjetas"} <= n:
+        return "arba_tarj"
     return None
 
 
-def _movimiento(clase: str, tipo: str, impuesto, importe: float, *, origen="organismo", fecha_=None, cuit_="", nombre="", numero_="") -> dict:
+def _movimiento(clase: str, tipo: str, impuesto, importe: float, *, origen="organismo", fecha_=None, cuit_="", nombre="", numero_="", datos=None) -> dict:
     return {"clase": clase, "origen": origen, "tipo": tipo, "impuesto": impuesto, "fecha": fecha_ or "",
             "cuit": cuit_, "nombre": str(nombre or "").strip(), "numero": str(numero_ or "").strip(),
-            "importe": round(importe, 2)}
+            "importe": round(importe, 2), "datos": datos or {}}
+
+
+def _renglon(f: dict) -> dict:
+    """El renglón completo del archivo, para volcarlo tal cual en el Excel."""
+    return {k: v.isoformat()[:10] if isinstance(v, date) else v for k, v in f.items() if k and v not in (None, "")}
 
 
 def _comprobante(f: dict) -> dict | None:
@@ -316,7 +328,7 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
                 continue
             salida.movimientos.append(_movimiento(
                 firma, tipo, impuesto, importe, origen="xubio", fecha_=cuando, cuit_=cuit(f.get("cuit")),
-                nombre=f.get("organizacion"), numero_=f.get("comprobante")))
+                nombre=f.get("organizacion"), numero_=f.get("comprobante"), datos=_renglon(f)))
         return
 
     if firma == "arca":
@@ -336,8 +348,27 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
             salida.movimientos.append(_movimiento(
                 clase, _tipo(f.get("descripcion operacion")) or "retencion", "IVA", importe,
                 fecha_=fecha(f.get("fecha ret./perc.")), cuit_=agente,
-                nombre=f.get("denominacion o razon social"), numero_=f.get("numero comprobante")))
+                nombre=f.get("denominacion o razon social"), numero_=f.get("numero comprobante"), datos=_renglon(f)))
         salida.clases |= propias or {"arca"}
+        return
+
+    if firma in ("sircreb", "sirtac"):
+        # Los totales por provincia, en la hoja Sircreb que arma esta página.
+        salida.clases.add(firma)
+        for f in filas:
+            codigo, importe = numero(f.get("codigo")), numero(f.get(f"importe {firma}"))
+            if codigo and 901 <= codigo <= 924 and importe is not None:
+                salida.movimientos.append(_movimiento(firma, "recaudacion", int(codigo), importe, nombre=firma.upper(),
+                                                      datos=_renglon({"coeficiente": numero(f.get("coeficiente"))})))
+        return
+
+    if firma == "arba_tarj":
+        salida.clases.add(firma)
+        for f in filas:
+            importe, agente = numero(f.get("importe tarjetas")), cuit(f.get("cuit agente"))
+            if importe is not None and agente:
+                salida.movimientos.append(_movimiento(firma, "recaudacion", 902, importe, fecha_=fecha(f.get("fecha")), cuit_=agente,
+                                                      nombre=f.get("agente"), numero_=f.get("comprobante")))
         return
 
     # AGIP
@@ -353,7 +384,7 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
         salida.movimientos.append(_movimiento(
             clase, tipo, 901, importe, cuit_=agente, nombre=f.get("razon social") or f.get("razonsocial"),
             fecha_=fecha(f.get("fecha percepcion") or f.get("fecha retencion") or f.get("fechapresentacion")),
-            numero_=f.get("n° comprobante") or f.get("no comprobante") or f.get("cbu")))
+            numero_=f.get("n° comprobante") or f.get("no comprobante") or f.get("cbu"), datos=_renglon(f)))
 
 
 # --- ARBA: descarga «para importar» -------------------------------------------------
@@ -382,11 +413,11 @@ def _leer_arba_fijo(texto: str, letra: str, salida: Lectura) -> None:
     for linea in filter(str.strip, texto.splitlines()):
         comprobante, banco = _ARBA_FIJO.match(linea), _ARBA_FIJO_BANCO.match(linea)
         if comprobante:
-            agente, dia, punto, nro, letra_comprobante, _, monto = comprobante.groups()
-            cuando, numero_ = fecha(dia), f"{punto}-{int(nro):08d}"
+            agente, dia, punto, nro, letra_comprobante, letra_, monto = comprobante.groups()
+            cuando, numero_, datos = fecha(dia), f"{punto}-{int(nro):08d}", {"tipo": letra_comprobante, "letra": letra_.strip()}
         elif banco:
             agente, anio, mes, numero_, monto = banco.groups()
-            letra_comprobante, cuando = "", fecha(f"{anio}-{mes}-01")
+            letra_comprobante, cuando, datos = "", fecha(f"{anio}-{mes}-01"), {}
         else:
             agente = cuando = monto = None
         importe = _importe_fijo(monto) if monto else None
@@ -395,7 +426,7 @@ def _leer_arba_fijo(texto: str, letra: str, salida: Lectura) -> None:
             raise ArchivoInvalido(f"ARBA: no se entiende el renglón «{linea[:80]}».")
         if letra_comprobante == "C" and importe > 0:
             salida.avisos.append(f"ARBA: la nota de crédito {numero_} vino con importe positivo: revisá si tiene que restar.")
-        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=cuit(agente), numero_=numero_))
+        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=cuit(agente), numero_=numero_, datos=datos))
 
 
 def _letra_arba(nombre: str) -> str | None:
@@ -422,7 +453,7 @@ def _fila_arba(celdas: list) -> tuple[str, str, str, float] | None:
         return None
     punto, nro = (celdas[4], celdas[6]) if len(celdas) >= 11 else ("", "")
     comprobante = f"{punto}-{nro}" if str(nro).strip() not in ("", "0") else str(celdas[5] if len(celdas) >= 11 else "").strip()
-    return cuit(celdas[0]), fecha(celdas[1]), comprobante, importe
+    return cuit(celdas[0]), fecha(celdas[1]), comprobante.strip("-"), importe
 
 
 def _leer_arba_detalle(filas: list[list], clase: str, tipo: str, salida: Lectura) -> bool:
@@ -472,7 +503,8 @@ def _leer_arba(filas: list[list], letra: str, salida: Lectura) -> None:
             # Un renglón que no se entiende no se puede saltear: cambiaría el importe a pagar.
             raise ArchivoInvalido(f"ARBA: no se entiende el renglón «{' '.join(str(c or '') for c in fila)[:80]}».")
         agente, cuando, nro, importe = dato
-        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=agente, numero_=nro))
+        salida.movimientos.append(_movimiento(clase, tipo, 902, importe, fecha_=cuando, cuit_=agente, numero_=nro, datos=_renglon(
+            {"tipo": fila[2], "letra": fila[3]} if len(fila) >= 11 and tipo != "recaudacion" else {})))
 
 
 # --- SIRCREB (PDF) y SIRTAC (Excel o PDF) --------------------------------------------------
@@ -499,7 +531,9 @@ def _montos_por_jurisdiccion(clase: str, seccion: str, salida: Lectura) -> None:
         if len(montos) > 1 and "$" not in resto:
             raise ArchivoInvalido(f"{clase.upper()}: no queda claro cuál es el importe de {codigo}. Bajalo en Excel.")
         if montos:
-            salida.movimientos.append(_movimiento(clase, "recaudacion", int(codigo), numero(montos[0]) or 0.0, nombre=clase.upper()))
+            coeficiente = re.search(r"(?<![\d.,$])\d,\d{4}(?!\d)", resto)
+            salida.movimientos.append(_movimiento(clase, "recaudacion", int(codigo), numero(montos[0]) or 0.0, nombre=clase.upper(),
+                                                  datos={"coeficiente": numero(coeficiente[0])} if coeficiente else {}))
 
 
 def _leer_sirtac_pdf(texto: str, salida: Lectura) -> None:
@@ -519,7 +553,14 @@ def _leer_sircreb(texto: str, salida: Lectura) -> None:
         if not re.search(r"no\s+fue\s+incluido", texto, re.IGNORECASE):
             raise ArchivoInvalido("El PDF de SIRCREB no trae la distribución por jurisdicción.")
         return
+    antes = len(salida.movimientos)
     _montos_por_jurisdiccion("sircreb", seccion[1], salida)
+    # De qué banco salió: va como detalle, la cuenta se hace con el total de cada provincia.
+    bancos = re.search(r"Distribuci[oó]n por CBU(.*)", texto, re.DOTALL | re.IGNORECASE)
+    detalle = [{"cuit": cuit(c), "nombre": " ".join(nombre.split()), "cbu": cbu, "importe": numero(importe)} for c, nombre, cbu, importe
+               in re.findall(rf"(\d{{2}}-\d{{8}}-\d)\s*\|\s*(.+?)\s+(\d{{22}})\s+\$\s*({_MONTO})", bancos[1] if bancos else "", re.DOTALL)]
+    if detalle and len(salida.movimientos) > antes:
+        salida.movimientos[antes]["datos"]["bancos"] = detalle
 
 
 def _leer_sirtac(filas: list[list], salida: Lectura) -> None:

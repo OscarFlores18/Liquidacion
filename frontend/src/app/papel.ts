@@ -3,7 +3,7 @@ import { Api } from './core/api';
 import { HojaPapel, Liquidacion } from './core/modelos';
 import { Planilla } from './core/planilla';
 
-/** Los papeles en pantalla: la hoja «Liq» del FO 04-03 y las tres del borrador, como salen en el Excel. */
+/** Los papeles en pantalla: las hojas del FO 04-03 y las tres del borrador, como salen en el Excel. */
 @Component({
   selector: 'app-papel',
   imports: [Planilla],
@@ -16,7 +16,7 @@ import { Planilla } from './core/planilla';
         <div class="pl-solapas" role="group" aria-label="Hojas">
           @for (x of hojas(); track x.nombre; let i = $index) {
             @if (i === 0) { <span class="pl-grupo">FO 04-03</span> }
-            @if (i === 1) { <span class="pl-grupo">Borrador</span> }
+            @if (i === delFo()) { <span class="pl-grupo">Borrador</span> }
             <button type="button" class="pl-solapa" [attr.aria-pressed]="x.nombre === h.nombre" (click)="elegida.set(x.nombre)">{{ x.nombre }}</button>
           }
         </div>
@@ -30,9 +30,10 @@ export class Papel {
 
   private readonly api = inject(Api);
   protected readonly hojas = signal<HojaPapel[]>([]);
+  protected readonly delFo = signal(0);
   protected readonly elegida = signal('');
   protected readonly falla = signal('');
-  protected readonly actual = computed(() => this.hojas().find((h) => h.nombre === this.elegida()) ?? this.hojas()[0]);
+  protected readonly actual = computed(() => this.hojas().find((h) => h.nombre === this.elegida()) ?? this.hojas().find((h) => h.nombre.startsWith('Liq')));
   private pedido = 0;
 
   constructor() {
@@ -42,9 +43,10 @@ export class Papel {
   private async traer(id: string): Promise<void> {
     const este = ++this.pedido;
     try {
-      const hojas = (await Promise.all([this.api.hojaLiq(id), this.api.borrador(id)])).flat();
+      const [fo, borrador] = await Promise.all([this.api.hojaLiq(id), this.api.borrador(id)]);
       if (este !== this.pedido) return;
-      this.hojas.set(hojas);
+      this.delFo.set(fo.length);
+      this.hojas.set([...fo, ...borrador]);
       this.falla.set('');
     } catch (e) {
       if (este === this.pedido) this.falla.set((e as Error).message);

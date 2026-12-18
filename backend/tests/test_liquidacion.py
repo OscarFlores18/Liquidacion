@@ -8,7 +8,7 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from app import almacen, borrador, calculo, descargas, excel
+from app import almacen, borrador, calculo, descargas, excel, lectores
 from app.bots.xubio import parecido
 from app.lectores import ArchivoInvalido, Lectura, NoHaceFalta, _leer_sircreb, _leer_sirtac_pdf, fecha, leer, numero
 from app.main import app
@@ -274,8 +274,8 @@ def test_monotributista_tributa_sobre_el_total():
     liq = importar()
     manual = {k: liq[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento", "fecha_pago")} | {"categoria": "mono"}
     assert api.put(f"/api/liquidaciones/{liq['id']}/manual", json=manual).json()["resultado"]["base"] == 121000
-    h = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{liq['id']}/excel").content)).worksheets[0]
-    assert h["B8"].value == "='Ventas 102026'!V4"
+    h = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{liq['id']}/excel").content))["Liq 102026"]
+    assert h["B8"].value == "='Ventas 102026'!V8"
 
 
 def test_el_papel_de_otro_cliente_no_entra():
@@ -295,10 +295,13 @@ def test_el_mes_siguiente_arranca_con_los_saldos():
     assert nueva["iva"]["saldo_tecnico"] == cambiada["resultado"]["iva"]["saldo_tecnico"]
 
 
+HOJAS = ["Ventas 102026", "Compras 102026", "Liq 102026", "Per IIBB", "Ret IIBB", "Sircreb", "Ret y Per AFIP"]
+
+
 def test_excel_de_salida():
     id_ = importar()["id"]
     wb = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{id_}/excel").content))
-    assert wb.sheetnames == ["Liq 102026", "Ventas 102026", "Compras 102026", "Ret y Per", "Controles"]
+    assert wb.sheetnames == HOJAS
     h = wb["Liq 102026"]
     assert h["B14"].value == 0.6 and h["O14"].value == 500 and h["C14"].value.startswith("=ROUND(B8*B14")
 
@@ -553,6 +556,7 @@ def test_sin_los_archivos_no_hay_excel():
     liq = importar()
     url = f"/api/liquidaciones/{liq['id']}"
     assert api.get("/api/liquidaciones").json()[0]["faltan"] == 0
+    assert api.get("/api/liquidaciones").json()[0]["estado"] in ("aviso", "ok")
     api.delete(f"{url}/archivos/compras")
     for ruta in ("borrador", "borrador/excel", "excel"):
         r = api.get(f"{url}/{ruta}")
@@ -575,7 +579,7 @@ def test_sin_los_archivos_no_hay_excel():
 def test_la_hoja_liq_da_lo_mismo_que_el_calculo(cambios):
     liq = {**almacen.liquidacion(importar()["id"]), **cambios}
     r = calculo.calcular(liq)
-    hoja = excel.vista(liq, r)[0]
+    hoja = excel.vista(liq)[2]
     v = {c["ref"]: c["v"] for fila in hoja["filas"] for c in fila if c.get("ref")}
 
     def igual(ref, valor):
@@ -672,7 +676,7 @@ def test_el_bot_de_saldos_no_toca_los_archivos(monkeypatch):
 def test_los_importes_entran_en_su_columna():
     liq = almacen.liquidacion(importar()["id"])
     liq["comprobantes"]["ventas"][0]["neto"]["21"] = 1234567890.12
-    for datos in (excel.generar(liq, calculo.calcular(liq)), borrador.excel(liq, calculo.calcular(liq))):
+    for datos in (excel.generar(liq), borrador.excel(liq, calculo.calcular(liq))):
         for hoja in openpyxl.load_workbook(io.BytesIO(datos), data_only=True):
             unidas = {c.coord for c in hoja.merged_cells.ranges}
             for celda in (x for fila in hoja.iter_rows() for x in fila):
@@ -684,7 +688,7 @@ def test_los_importes_entran_en_su_columna():
 def test_el_excel_sale_con_los_resultados_escritos():
     liq = almacen.liquidacion(importar()["id"])
     r = calculo.calcular(liq)
-    datos = excel.generar(liq, r)
+    datos = excel.generar(liq)
     con, sin = (openpyxl.load_workbook(io.BytesIO(datos), data_only=d)["Liq 102026"] for d in (True, False))
     assert abs(con["N14"].value + float(r["iibb"]["filas"][0]["a_favor"])) < 0.005 and sin["N14"].value.startswith("=MIN")
     assert con["F63"].value in ("Saldo a favor", "Saldo a pagar", "Sin saldo")
@@ -706,3 +710,129 @@ def test_armar_solo_con_un_excel():
     vuelta = subir(armado.content).json()
     assert vuelta["hojas"]["diferencias"] == [] and vuelta["hojas"]["iguales"] > 200 and vuelta["prueba"]["archivo_ok"]
     assert subir(b"hola").status_code == 400
+
+
+def test_el_color_de_cada_liquidacion(monkeypatch):
+    importar()
+    resumen = lambda: api.get("/api/liquidaciones").json()[0]  # noqa: E731
+    real = calculo.calcular
+
+    def con(faltan, niveles):
+        controles = [{"nivel": n, "titulo": n, "detalle": "", "hacer": ""} for n in niveles]
+        monkeypatch.setattr(calculo, "calcular", lambda liq: {**real(liq), "faltan": faltan, "controles": controles})
+        r = resumen()
+        return r["estado"], [p["titulo"] for p in r["problemas"]]
+
+    assert con([], ["ok"]) == ("ok", [])
+    assert con([], ["aviso", "ok"]) == ("aviso", ["aviso"])
+    assert con([], ["error", "aviso", "ok"]) == ("error", ["error", "aviso"])
+    # Si falta un archivo, se dice cuál y nada más.
+    assert con(["compras"], ["aviso"]) == ("error", ["Falta cargar el Libro IVA Compras"])
+
+
+def valores(datos: bytes) -> dict:
+    return {h.title: h for h in openpyxl.load_workbook(io.BytesIO(datos), data_only=True)}
+
+
+def renglon(clase, impuesto, tipo, cuit, importe, origen="organismo", fecha="2026-10-07", numero="00001-00000123"):
+    return {"clase": clase, "origen": origen, "tipo": tipo, "impuesto": impuesto, "fecha": fecha, "cuit": cuit, "nombre": "AGENTE", "numero": numero,
+            "importe": importe}
+
+
+def test_las_hojas_de_detalle_son_las_de_la_planilla():
+    """Cada bloque en su celda de siempre, y las columnas de la descarga completas."""
+    liq = almacen.liquidacion(importar()["id"])
+    h = valores(excel.generar(liq))
+    per, sir, afip, hoja = h["Per IIBB"], h["Sircreb"], h["Ret y Per AFIP"], h["Liq 102026"]
+    assert [per[x].value for x in ("A6", "N6", "L6", "Y6", "A50")] == ["Fecha", "CUIT", "Control AGIP", "Control Xubio", "Fecha"]
+    assert (per["O7"].value, per["R7"].value, per["U7"].value, per["W39"].value, per["X61"].value) == (1, 29, "A0   1234567890", 45, 30)
+    # 45 está en los dos; 70 está solo en Xubio.
+    assert [per[x].value for x in ("L7", "L8", "Y7", "Y51", "K39", "K41")] == [45, "No está en AGIP", 45, "No está en Xubio", 115, 70]
+    assert sir["X18"].value == 200 and afip["J19"].value == 300 and afip["E8"].value == "493"
+    assert [hoja[x].value for x in ("K14", "K16", "L16", "E55")] == [45, 30, 200, 300]
+    formulas = openpyxl.load_workbook(io.BytesIO(excel.generar(liq)))["Liq 102026"]
+    assert [formulas[x].value for x in ("K14", "K16", "L16", "J16")] == ["='Per IIBB'!W39", "='Per IIBB'!X61", "=Sircreb!X18", "='Ret IIBB'!F37"]
+
+
+def test_el_control_por_renglon():
+    liq = almacen.liquidacion(importar()["id"])
+    a, b, c = "30500000015", "30500000023", "30500000031"
+    liq["movimientos"] = [
+        # El mismo importe dos veces en Xubio y una en AGIP: falta una.
+        renglon("xubio_retper", 901, "percepcion", a, 10.0, "xubio"), renglon("xubio_retper", 901, "percepcion", a, 10.0, "xubio"),
+        renglon("agip_per", 901, "percepcion", a, 10.0),
+        # Un banco: un renglón en Xubio, dos en AGIP.
+        renglon("xubio_retper", 901, "percepcion", b, 30.0, "xubio"), renglon("agip_per", 901, "percepcion", b, 10.0), renglon("agip_per", 901, "percepcion", b, 20.0),
+        # Mismo importe de otro agente: no es el mismo.
+        renglon("xubio_retper", 901, "percepcion", c, 55.0, "xubio"), renglon("agip_per", 901, "percepcion", a, 55.0)]
+    per = valores(excel.generar(liq))["Per IIBB"]
+    assert [per[f"L{f}"].value for f in range(7, 11)] == [10, "No está en AGIP", "Coincide el total", "No está en AGIP"]
+    assert [per[f"Y{f}"].value for f in range(7, 11)] == [10, "Coincide el total", "Coincide el total", "No está en Xubio"]
+
+
+def test_lo_bancario_tambien_se_compara_con_xubio():
+    liq = almacen.liquidacion(importar()["id"])
+    a, b = "30500000015", "30500000023"
+    liq["movimientos"] = [renglon("arba_banc", 902, "recaudacion", a, 10.0), renglon("arba_banc", 902, "recaudacion", b, 20.0),
+                          renglon("sircreb", 902, "recaudacion", "", 30.0), renglon("sircreb", 901, "recaudacion", "", 5.0),
+                          renglon("xubio_retper", 902, "recaudacion", a, 10.0, "xubio"), renglon("xubio_retper", 902, "recaudacion", b, 17.0, "xubio"),
+                          renglon("xubio_retper", 901, "recaudacion", a, 2.0, "xubio"), renglon("xubio_retper", 901, "recaudacion", b, 3.0, "xubio")]
+    caba, bsas = (c for c in calculo.calcular(liq)["cruces"] if c["titulo"].startswith("Recaudaciones"))
+    # SIRCREB no dice de qué banco es cada parte de CABA: alcanza con que dé el total. Y lo de ARBA no se cuenta dos veces.
+    assert caba["agentes"] == [] and caba["coinciden"] == 2
+    assert bsas["total_organismo"] == 30 and bsas["diferencia"] == -3 and [x["cuit"] for x in bsas["agentes"]] == [b]
+    hoja = valores(excel.generar(liq))["Sircreb"]
+    assert [hoja[x].value for x in ("M16", "M17", "Y16", "Y17")] == [10, "No coincide con ARBA", 10, "No coincide con Xubio"]
+
+
+def test_muchos_renglones_y_todas_las_recaudaciones_van_y_vuelven():
+    """Con más renglones que los de la planilla, y con SIRCREB, SIRTAC y tarjetas, la Liq da lo mismo; y el archivo se puede volver a cargar."""
+    liq = almacen.liquidacion(importar()["id"])
+    liq["jurisdicciones"].append({"codigo": 921, "coeficiente": 0.1, "alicuota": 3, "ajuste_base": 0, "saldo_anterior": 0})
+    cuits = ["30500000015", "30500000023", "30500000031"]
+    varios = lambda clase, imp, tipo, n, **k: [renglon(clase, imp, tipo, cuits[i % 3], 100.25 + i, numero=f"00001-{i:08d}", **k) for i in range(n)]  # noqa: E731
+    base = varios("agip_per", 901, "percepcion", 45) + varios("agip_ret", 901, "retencion", 9) + varios("arba_per", 902, "percepcion", 14) \
+        + varios("arba_ret", 902, "retencion", 7) + varios("arca", "IVA", "percepcion", 20) + varios("arca_sire", "IVA", "retencion", 6) \
+        + varios("sircreb", 901, "recaudacion", 1) + varios("sircreb", 902, "recaudacion", 1) + varios("sircreb", 921, "recaudacion", 1) \
+        + varios("sirtac", 901, "recaudacion", 1) + varios("sirtac", 902, "recaudacion", 1) + varios("sirtac", 921, "recaudacion", 2)
+    for m in base:
+        if m["clase"] in ("sircreb", "sirtac"):
+            m["cuit"] = m["fecha"] = m["numero"] = ""
+    xubio = [{**m, "clase": "xubio_retper", "origen": "xubio"} for m in base if m["impuesto"] in (901, 902, "IVA") and m["cuit"]] \
+        + varios("xubio_retper", 904, "percepcion", 2, origen="xubio") + varios("xubio_retper", 902, "recaudacion", 5, origen="xubio")
+    for extra in ([], varios("arba_banc", 902, "recaudacion", 4), varios("arba_tarj", 902, "recaudacion", 3),
+                  varios("arba_banc", 902, "recaudacion", 4) + varios("arba_tarj", 902, "recaudacion", 3)):
+        liq["movimientos"] = base + extra + xubio
+        r = calculo.calcular(liq)
+        datos = excel.generar(liq)
+        h = valores(datos)["Liq 102026"]
+        for f in r["iibb"]["filas"]:
+            fila = {901: 14, 902: 16, 921: 35}[f["codigo"]]
+            for col, campo in zip("JKL", ("retenciones", "percepciones", "recaudaciones")):
+                assert abs(h[f"{col}{fila}"].value - float(f[campo])) < 0.005, (f["codigo"], campo, len(extra))
+        assert abs(h["E55"].value - float(r["iva"]["percepciones"] + r["iva"]["retenciones"])) < 0.005
+        vuelta = lectores.leer("armado.xlsx", datos)
+        clave = lambda ms: sorted((m["clase"], str(m["impuesto"]), m["tipo"], m["importe"]) for m in ms)  # noqa: E731
+        assert clave(vuelta.movimientos) == clave(liq["movimientos"])
+
+
+def test_lo_cargado_antes_se_completa_con_su_archivo(tmp_path):
+    id_ = importar()["id"]
+    liq = almacen.liquidacion(id_)
+    for m in liq["movimientos"]:
+        del m["datos"]
+    assert all("datos" in m for m in almacen.con_detalle(liq)["movimientos"])
+    # Si el archivo guardado ya no dice lo mismo, manda lo que está en la página.
+    liq["movimientos"][0]["importe"] += 1
+    assert not all("datos" in m for m in almacen.con_detalle(liq)["movimientos"])
+    assert "datos" not in almacen.con_detalle(liq)["movimientos"][0] and excel.generar(liq)
+
+
+def test_las_ventas_de_los_meses_anteriores():
+    liq = almacen.liquidacion(importar()["id"])
+    almacen.guardar_liquidacion({**liq, "id": liq["id"].replace("2026-10", "2026-09"), "periodo": "2026-09"})
+    anio = almacen.ventas_del_anio(liq)
+    assert anio == {9: (100000.0, 21000.0)}
+    h = valores(excel.generar(liq, anio))["Ventas 102026"]
+    meses = {h[f"G{f}"].value: h[f"H{f}"].value for f in range(1, h.max_row + 1)}
+    assert meses["Sept"] == meses["Oct"] == 100000 and meses["Ago"] is None

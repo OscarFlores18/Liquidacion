@@ -174,6 +174,26 @@
         <ul>@for (c of bien(); track $index) { <li><span aria-hidden="true">✓</span> {{ c.titulo }}</li> }</ul>
       </details>
     }
+    @if (r.cruces.length) {
+      <section class="mf-panel" aria-labelledby="t-cruces">
+        <div class="mf-panel-titulo"><h2 id="t-cruces">Xubio contra AGIP, ARBA y ARCA</h2>
+          <span class="mf-sub">El informe de retenciones y percepciones, comparado con lo que informó cada organismo</span></div>
+        <div class="mf-scroll">
+          <table class="mf-tabla">
+            <thead><tr><th>Qué se compara</th><th>Estado</th><th class="num">Xubio</th><th class="num">Organismo</th><th class="num">Diferencia</th><th class="num">Coinciden</th><th class="num">Solo en Xubio</th><th class="num">Solo en el organismo</th></tr></thead>
+            <tbody>
+              @for (c of r.cruces; track c.titulo) {
+                @let bien = !c.solo_xubio.length && !c.solo_organismo.length;
+                <tr><td>{{ c.titulo }}</td>
+                  <td><span class="mf-badge" [class]="bien ? 'mf-badge-ok' : 'mf-badge-aviso'">{{ bien ? 'Coincide' : 'Revisar' }}</span></td>
+                  <td class="num">{{ c.total_xubio | importe }}</td><td class="num">{{ c.total_organismo | importe }}</td><td class="num"><strong>{{ c.diferencia | importe }}</strong></td>
+                  <td class="num">{{ c.coinciden }}</td><td class="num">{{ c.solo_xubio.length }}</td><td class="num">{{ c.solo_organismo.length }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
     @for (c of r.cruces; track c.titulo) { @if (c.solo_xubio.length || c.solo_organismo.length) {
       <section class="mf-panel">
         <div class="mf-panel-titulo"><h2>{{ c.titulo }}</h2>
@@ -380,8 +400,8 @@
     <section class="mf-panel">
       <div class="mf-panel-titulo"><h2>El Excel</h2><span class="mf-sub">En las mismas celdas que tu planilla, con fórmulas</span>
         <div class="mf-filtros">
-          <button type="button" class="mf-btn" title="La hoja Liq, ventas, compras, retenciones y percepciones, y los controles"
-            [disabled]="ocupada() || guardando()" (click)="bajarExcel('completo')">Descargar FO 04-03 (Liq)</button>
+          <button type="button" class="mf-btn" title="Ventas, Compras, Liq, Per IIBB, Ret IIBB, Sircreb y Ret y Per AFIP"
+            [disabled]="ocupada() || guardando()" (click)="bajarExcel('completo')">Descargar FO 04-03</button>
           <button type="button" class="mf-btn mf-btn-suave" [disabled]="ocupada() || guardando()" (click)="bajarExcel('borrador')">Descargar borrador</button>
           <button type="button" class="mf-btn mf-btn-suave" (click)="comparando.set(true)">Comparar con mi Excel</button>
         </div>

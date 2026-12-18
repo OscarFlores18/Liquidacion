@@ -46,7 +46,9 @@ export interface Resumen {
   iibb_a_favor: number;
   iva_a_pagar: number;
   iva_a_favor: number;
-  pendientes: number;
+  /** El color: rojo si falta un archivo o hay un error, amarillo si hay algo para revisar, verde si no. */
+  estado: Control['nivel'];
+  problemas: Pick<Control, 'nivel' | 'titulo'>[];
   /** Cuántos archivos obligatorios faltan. */
   faltan: number;
 }

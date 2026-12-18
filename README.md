@@ -15,12 +15,17 @@ Abre http://localhost:4230. La primera vez instala las dependencias. Necesita Py
 
 1. **Clientes**: nombre (igual que en Xubio), CUIT, coeficientes, alícuotas y claves. Se cargan a mano, con un
    Excel (hay un modelo para bajar) o pegando un texto. Antes de guardar muestra qué es nuevo y qué cambia.
-2. **Liquidaciones**: crear el mes, o soltar un FO 04-03 ya armado. Cada mes se hace en cuatro pasos:
+2. **Liquidaciones**: elegir un cliente y un mes, y seguir con el botón, o soltar un FO 04-03 ya armado. Al medio
+   está el historial. Rojo: falta un archivo o hay un error. Amarillo: hay algo para revisar. Verde: todo bien.
+   Cada mes se hace en cuatro pasos:
    1. **Archivos**: cargarlos a mano (se reconoce solo qué es cada uno) o pedirle a un bot que los baje.
       **Vista previa** muestra el archivo y lo que se tomó de él.
-   2. **Revisión**: lo que hay que corregir, con el motivo y cómo se arregla.
+   2. **Revisión**: lo que hay que corregir, con el motivo y cómo se arregla, y el informe de Xubio comparado con
+      lo que informan AGIP, ARBA y ARCA.
    3. **Cálculo**: Ingresos Brutos, IVA, asientos, saldos anteriores de IVA y vencimiento.
-   4. **Excel**: la hoja «Liq» y el borrador en pantalla, y los dos para bajar con fórmulas. «Comparar con mi
+   4. **Excel**: el FO 04-03 (Ventas, Compras, Liq, Per IIBB, Ret IIBB, Sircreb y Ret y Per AFIP) y el borrador en
+      pantalla, y los dos para bajar con fórmulas. En las hojas de percepciones y retenciones, la columna «Control»
+      dice si cada renglón está en Xubio y en el organismo. «Comparar con mi
       Excel» pone la hoja de la página al lado de la de un FO 04-03 ya hecho, recuadro por recuadro, y explica
       qué cambia y por qué.
 3. **Probar un Excel**: arma la «Liq» solo con las ventas, compras y percepciones de un FO 04-03, la pone al

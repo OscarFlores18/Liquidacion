@@ -45,6 +45,9 @@ CERO = Decimal("0")
 CENTAVO = Decimal("0.01")
 
 
+TITULOS = {"ventas": "el Libro IVA Ventas", "compras": "el Libro IVA Compras", **{c: t for c, t, _ in ESPERADOS}}
+
+
 def faltantes(liq: dict) -> list[str]:
     """Los archivos sin los cuales no se puede armar el Excel."""
     cargadas = {a["clase"] for a in liq.get("archivos", [])}
@@ -98,6 +101,11 @@ def _totales_libro(filas: list[dict]) -> dict:
 # --- Retenciones, percepciones y recaudaciones -------------------------------------
 
 
+def se_toma(m: dict, clases: set[str]) -> bool:
+    """Si un movimiento descuenta: es del organismo y no está repetido en otro archivo (ver MISMO_DINERO)."""
+    return m["origen"] == "organismo" and not (m["impuesto"] == 902 and MISMO_DINERO.get(m["clase"]) in clases)
+
+
 def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
     """Suma lo informado por los organismos: (jurisdicción o «IVA», tipo) -> importe.
 
@@ -107,9 +115,7 @@ def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
     clases = {m["clase"] for m in movimientos}
     total: dict[tuple, Decimal] = {}
     for m in movimientos:
-        if m["origen"] != "organismo":
-            continue
-        if m["impuesto"] == 902 and MISMO_DINERO.get(m["clase"]) in clases:
+        if not se_toma(m, clases):
             continue
         clave = (m["impuesto"], m["tipo"])
         total[clave] = total.get(clave, CERO) + dec(m["importe"])
@@ -118,7 +124,8 @@ def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
 
 def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | None:
     """Compara lo contabilizado en Xubio con lo que informó el organismo."""
-    organismo = [m for m in movimientos if m["origen"] == "organismo" and m["impuesto"] == impuesto and m["tipo"] == tipo]
+    clases = {m["clase"] for m in movimientos}
+    organismo = [m for m in movimientos if se_toma(m, clases) and m["impuesto"] == impuesto and m["tipo"] == tipo]
     xubio = [m for m in movimientos if m["origen"] == "xubio" and m["impuesto"] == impuesto and m["tipo"] == tipo]
     if not organismo and not xubio:
         return None
@@ -131,6 +138,9 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
             pendientes.remove(par)
         else:
             solo_xubio.append(m)
+    if not all(o["cuit"] for o in organismo):
+        # SIRCREB y SIRTAC informan un total por provincia, sin agentes: se compara el total.
+        solo_xubio, pendientes = [{**m, "cuit": ""} for m in xubio], list(organismo)
     # Un banco puede estar en Xubio en un solo renglón y en el organismo en varios: si el agente suma lo mismo, coincide.
     agentes = []
     for quien in dict.fromkeys(m["cuit"] for m in solo_xubio + pendientes):
@@ -140,7 +150,7 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
             solo_xubio = [m for m in solo_xubio if m["cuit"] != quien]
             pendientes = [m for m in pendientes if m["cuit"] != quien]
         else:
-            agentes.append({"cuit": quien, "nombre": next((m["nombre"] for m in en_x + en_o if m["nombre"]), quien), "xubio": x, "organismo": o})
+            agentes.append({"cuit": quien, "nombre": next((m["nombre"] for m in en_x + en_o if m["nombre"]), quien) if quien else "Total", "xubio": x, "organismo": o})
     total_o = sum((dec(m["importe"]) for m in organismo), CERO)
     total_x = sum((dec(m["importe"]) for m in xubio), CERO)
     return {
@@ -406,6 +416,7 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
 CRUCES = [
     (901, "percepcion", "Percepciones CABA (AGIP)"), (901, "retencion", "Retenciones CABA (AGIP)"),
     (902, "percepcion", "Percepciones Buenos Aires (ARBA)"), (902, "retencion", "Retenciones Buenos Aires (ARBA)"),
+    (901, "recaudacion", "Recaudaciones bancarias CABA (SIRCREB)"), (902, "recaudacion", "Recaudaciones bancarias Buenos Aires (ARBA)"),
     ("IVA", "percepcion", "Percepciones de IVA (ARCA)"), ("IVA", "retencion", "Retenciones de IVA (ARCA)"),
 ]
 

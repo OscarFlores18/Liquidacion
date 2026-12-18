@@ -19,6 +19,7 @@ from pathlib import Path
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.formatting.rule import FormulaRule
 from openpyxl.utils import column_index_from_string, get_column_letter
 from xml.sax.saxutils import escape
 
@@ -60,6 +61,7 @@ ESTILOS: dict[str, dict] = {
     "lclarocaja": {"font": Font(bold=True, size=10), "fill": PatternFill("solid", start_color="CCFFCC"), "alignment": _CENTRO, "border": _CAJA},
     "lizquierda": {"border": Border(left=_FINO)},
     "lderecha": {"border": Border(right=_FINO)},
+    "control": {"alignment": Alignment(horizontal="right")},  # verde o rojo según lo que dé
     "subtotalblanco": {"font": Font(bold=True, size=10), "border": Border(top=_FINO, bottom=_FINO)},
 }
 
@@ -374,15 +376,29 @@ def _redondear(valor, decimales=0):
     return float(Decimal(repr(round(valor, 9))).quantize(paso, rounding=ROUND_HALF_UP))
 
 
+def _cumple(valor, criterio) -> bool:
+    if isinstance(criterio, (int, float)):
+        return isinstance(valor, (int, float)) and abs(valor - criterio) < 1e-9
+    return fnmatchcase(str(valor or "").lower(), str(criterio).lower())
+
+
+def _countifs(*criterios):
+    return sum(all(_cumple(v, c) for v, c in zip(fila, criterios[1::2])) for fila in zip(*criterios[::2]))
+
+
 def _sumifs(rango, *criterios):
     pares = list(zip(criterios[::2], criterios[1::2]))
-    return sum(v for i, v in enumerate(rango) if isinstance(v, (int, float))
-               and all(fnmatchcase(str(r[i] or "").lower(), str(c).lower()) for r, c in pares))
+    return sum(v for i, v in enumerate(rango) if isinstance(v, (int, float)) and all(_cumple(r[i], c) for r, c in pares))
+
+
+def _color(valor) -> str:
+    """El control de un renglón: en rojo si falta del otro lado."""
+    return "controlno" if isinstance(valor, str) and valor.startswith("No ") else "controlsi"
 
 
 _FUNCIONES = {
     "SUM": lambda r: sum(v for v in r if isinstance(v, (int, float))), "COUNTA": lambda r: sum(v not in (None, "") for v in r),
-    "ROUND": _redondear, "MAX": max, "MIN": min, "IF": lambda c, a, b: a if c else b, "SUMIFS": _sumifs,
+    "ROUND": _redondear, "MAX": max, "MIN": min, "IF": lambda c, a, b: a if c else b, "SUMIFS": _sumifs, "COUNTIFS": _countifs, "ABS": abs,
 }
 
 
@@ -447,7 +463,7 @@ def pintar(libro: list[Hoja], cuantas: int | None = None) -> list[dict]:
                     fila.append({"b": bordes[f, c]} if (f, c) in bordes else {})
                     continue
                 v = calculadora.valor(h.nombre, f, c)
-                dato = {"ref": f"{get_column_letter(c)}{f}", "v": v.isoformat() if isinstance(v, date) else v, "e": x.estilo, "f": x.formato,
+                dato = {"ref": f"{get_column_letter(c)}{f}", "v": v.isoformat() if isinstance(v, date) else v, "e": _color(v) if x.estilo == "control" else x.estilo, "f": x.formato,
                         "c": sum(c <= n < c + x.columnas for n in visibles), "r": x.filas, "b": bordes.get((f, c), "")}
                 if not x.texto and isinstance(x.valor, str) and x.valor.startswith("="):
                     dato["formula"] = x.valor
@@ -546,6 +562,17 @@ def guardar(wb: Workbook) -> bytes:
     return salida.getvalue()
 
 
+def _tramos(filas: list[int]) -> list[tuple[int, int]]:
+    """[7, 8, 9, 51, 52] -> [(7, 9), (51, 52)]"""
+    tramos: list[tuple[int, int]] = []
+    for f in sorted(filas):
+        if tramos and tramos[-1][1] == f - 1:
+            tramos[-1] = (tramos[-1][0], f)
+        else:
+            tramos.append((f, f))
+    return tramos
+
+
 def escribir(wb: Workbook, h: Hoja):
     """Pasa una hoja a un Excel, con fórmulas, formatos y logo."""
     hoja = wb.create_sheet(h.nombre)
@@ -569,6 +596,16 @@ def escribir(wb: Workbook, h: Hoja):
                         valor = Border(left=valor.left if j == 0 else None, right=valor.right if j == x.columnas - 1 else None,
                                        top=valor.top if i == 0 else None, bottom=valor.bottom if i == x.filas - 1 else None)
                     setattr(hoja.cell(f + i, c + j), atributo, valor)
+    # En el Excel el color del control también es vivo: si se corrige un renglón, cambia.
+    columnas: dict[int, list[int]] = {}
+    for (f, c), x in h.celdas.items():
+        if x.estilo == "control":
+            columnas.setdefault(c, []).append(f)
+    for c, filas in columnas.items():
+        letra = get_column_letter(c)
+        for condicion, fondo, tinta in ((f'LEFT({letra}{filas[0]},3)="No "', "FFC7CE", "9C0006"), (f'LEN({letra}{filas[0]})>0', "C6EFCE", "006100")):
+            hoja.conditional_formatting.add(" ".join(f"{letra}{a}:{letra}{b}" for a, b in _tramos(filas)), FormulaRule(
+                formula=[condicion], fill=PatternFill("solid", bgColor=fondo), font=Font(color=tinta), stopIfTrue=True))
     for (f, c), lados in _bordes(h).items():
         celda = hoja.cell(f, c)
         propios = {n: getattr(celda.border, n) for n in _LADOS.values()}
