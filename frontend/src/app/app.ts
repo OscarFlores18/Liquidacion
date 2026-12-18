@@ -14,13 +14,15 @@ import { PanelAvisos } from './core/ui';
   template: `
     <header class="cf-header">
       <div class="cf-header-interior">
-        <h1>Liquidación IVA e IIBB @if (version()) { <span class="cf-version">v{{ version() }}</span> }</h1>
+        <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+          <h1 class="m-0 font-extrabold tracking-tight">Liquidación IVA e IIBB @if (version()) { <span class="cf-version">v{{ version() }}</span> }</h1>
+          <app-aviso-actualizacion (version)="version.set($event)" />
+        </div>
         <nav class="flex flex-wrap gap-2" aria-label="Secciones">
           <a routerLink="/liquidaciones" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Liquidaciones</a>
           <a routerLink="/probar" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Probar un Excel</a>
           <a routerLink="/clientes" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Clientes</a>
         </nav>
-        <app-aviso-actualizacion class="cf-actualizar" (version)="version.set($event)" />
       </div>
     </header>
     <main class="mf-main">

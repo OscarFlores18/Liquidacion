@@ -1042,7 +1042,7 @@ h2.mf-titulo-pantalla {
 /* --- Propio de la liquidación (lq-*) ---------------------------------------- */
 
 .cf-header h1 {
-  margin: 0 0 6px;
+  margin: 0;
   font-weight: 800;
   letter-spacing: -0.01em;
 }
@@ -2897,24 +2897,6 @@ app-clientes-carga {
 }
 
 /* --- Todo más compacto: menos alto, los botones principales siempre a la vista ------- */
-.cf-header-interior {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 24px;
-  padding-block: 8px;
-}
-
-.cf-header h1 {
-  margin: 0;
-}
-
-.cf-tab {
-  min-width: 0;
-  height: 38px;
-  font-size: 0.96rem;
-}
-
 .mf-main {
   padding-top: 12px;
   gap: 10px;
@@ -3181,10 +3163,6 @@ app-dos-hojas {
   .dh-dos {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.cf-actualizar {
-  margin-left: auto;
 }
 
 .mf-pie {

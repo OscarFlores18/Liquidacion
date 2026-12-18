@@ -11,7 +11,7 @@ import { EstadoActualizacion, InfoActualizacion } from './modelos';
   host: { '(document:click)': 'alClicAfuera($event)', '(document:keydown.escape)': 'abierto.set(false)' },
   styles: `
     :host { position: relative; display: inline-flex; }
-    .act-pastilla { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 999px; background: rgb(4, 120, 87); color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background-color 0.15s; }
+    .act-pastilla { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 999px; background: rgb(4, 120, 87); color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background-color 0.15s; }
     .act-pastilla:hover { background: rgb(6, 95, 70); }
     .act-pastilla.act-error { background: rgb(185, 28, 28); }
     .act-panel { position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: min(460px, calc(100vw / var(--zoom) - 24px)); margin: 0; text-align: left; color: var(--color-texto); background: var(--color-panel); font-weight: 400; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.25); }

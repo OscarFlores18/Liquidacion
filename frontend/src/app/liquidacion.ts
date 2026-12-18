@@ -122,7 +122,8 @@ export class PantallaLiquidacion {
   protected ir(paso: Paso): void {
     this.paso.set(paso);
     this.comparando.set(false);
-    window.scrollTo({ top: 0 });
+    // Lo que se desplaza es el contenido; el encabezado queda quieto.
+    document.querySelector('.mf-main')?.scrollTo({ top: 0 });
   }
 
   // --- Lo que carga la persona

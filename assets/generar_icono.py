@@ -1,47 +1,65 @@
-"""Genera assets/icono.ico y assets/icono.png (el ícono de la app).
+"""Genera assets/icono.ico, assets/icono.png y el favicon de la página: una calculadora con un «%».
 
-    python assets/generar_icono.py assets/icono
+    python assets/generar_icono.py
 
 Necesita Pillow (pip install pillow); solo para regenerar el ícono, no para correr la app.
 """
-import sys
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+RAIZ = Path(__file__).resolve().parents[1]
 S = 1024
-def lerp(a, b, t): return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+VERDE_CLARO, VERDE_OSCURO = (16, 185, 129), (6, 78, 59)
+BLANCO, PANTALLA, TECLA, NARANJA = (255, 255, 255), (6, 78, 59), (167, 215, 197), (245, 158, 11)
 
-# Fondo: cuadrado redondeado con degradé azul (los colores de la app).
-fondo = Image.new("RGB", (S, S))
-px = fondo.load()
-c1, c2 = (14, 116, 144), (30, 58, 138)
-for y in range(S):
-    for x in range(S):
-        px[x, y] = lerp(c1, c2, (x + y) / (2 * S))
-mascara = Image.new("L", (S, S), 0)
-ImageDraw.Draw(mascara).rounded_rectangle((0, 0, S - 1, S - 1), radius=220, fill=255)
-img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-img.paste(fondo, (0, 0), mascara)
-d = ImageDraw.Draw(img)
+# Todo lo que se dibuja, una sola vez para el .ico y para el .svg: (x0, y0, x1, y1, radio, color).
+CUERPO = (232, 132, 792, 892, 84, BLANCO)
+VISOR = (306, 206, 718, 452, 40, PANTALLA)
+TECLAS = [(306 + c * 144, 516 + f * 108, 306 + c * 144 + 124, 516 + f * 108 + 84, 26, NARANJA if c == 2 else TECLA) for f in range(3) for c in range(3)]
+# El «%» del visor: la barra y los dos círculos.
+BARRA = (572, 262, 452, 396, 40)
+CIRCULOS = [(444, 280), (580, 378)]
+RADIO, TRAZO = 40, 26
 
-# Hoja (factura) con la esquina doblada.
-x0, y0, x1, y1, dob = 250, 170, 720, 830, 150
-d.polygon([(x0, y0), (x1 - dob, y0), (x1, y0 + dob), (x1, y1), (x0, y1)], fill=(255, 255, 255))
-d.polygon([(x1 - dob, y0), (x1 - dob, y0 + dob), (x1, y0 + dob)], fill=(191, 219, 254))
-# Renglones.
-for i, ancho in enumerate((330, 260, 330, 200)):
-    y = 380 + i * 95
-    d.rounded_rectangle((x0 + 70, y, x0 + 70 + ancho, y + 38), radius=19, fill=(148, 163, 184))
 
-# Signo de porcentaje en un círculo verde (impuestos).
-cx, cy, r = 700, 760, 175
-d.ellipse((cx - r - 22, cy - r - 22, cx + r + 22, cy + r + 22), fill=(21, 94, 117))
-d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(22, 163, 74))
-d.line([(cx - 72, cy + 88), (cx + 72, cy - 88)], fill=(255, 255, 255), width=42)
-for x, y in ((cx - 68, cy - 58), (cx + 68, cy + 58)):
-    d.ellipse((x - 44, y - 44, x + 44, y + 44), outline=(255, 255, 255), width=28)
+def imagen() -> Image.Image:
+    fondo = Image.new("RGB", (S, S))
+    px = fondo.load()
+    for y in range(S):
+        for x in range(S):
+            t = (x + y) / (2 * S)
+            px[x, y] = tuple(round(a + (b - a) * t) for a, b in zip(VERDE_CLARO, VERDE_OSCURO))
+    mascara = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mascara).rounded_rectangle((0, 0, S - 1, S - 1), radius=220, fill=255)
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    img.paste(fondo, (0, 0), mascara)
+    d = ImageDraw.Draw(img)
+    for x0, y0, x1, y1, r, color in (CUERPO, VISOR, *TECLAS):
+        d.rounded_rectangle((x0, y0, x1, y1), radius=r, fill=color)
+    xa, ya, xb, yb, ancho = BARRA
+    d.line((xa, ya, xb, yb), fill=BLANCO, width=ancho)
+    for x, y in CIRCULOS:
+        d.ellipse((x - RADIO, y - RADIO, x + RADIO, y + RADIO), outline=BLANCO, width=TRAZO)
+    return img
 
-destino = sys.argv[1]
-img.save(destino + ".png")
-img.save(destino + ".ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-print("ok")
+
+def svg() -> str:
+    def color(c): return "#%02x%02x%02x" % c
+    xa, ya, xb, yb, ancho = BARRA
+    return "".join([
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {S} {S}"><defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="1">',
+        f'<stop stop-color="{color(VERDE_CLARO)}"/><stop offset="1" stop-color="{color(VERDE_OSCURO)}"/></linearGradient></defs>',
+        f'<rect width="{S}" height="{S}" rx="220" fill="url(#f)"/>',
+        *(f'<rect x="{a}" y="{b}" width="{c - a}" height="{d - b}" rx="{r}" fill="{color(k)}"/>' for a, b, c, d, r, k in (CUERPO, VISOR, *TECLAS)),
+        f'<path d="M{xa} {ya}L{xb} {yb}" stroke="#fff" stroke-width="{ancho}"/>',
+        *(f'<circle cx="{x}" cy="{y}" r="{RADIO - TRAZO // 2}" fill="none" stroke="#fff" stroke-width="{TRAZO}"/>' for x, y in CIRCULOS),
+        "</svg>\n"])
+
+
+if __name__ == "__main__":
+    img = imagen()
+    img.save(RAIZ / "assets/icono.png")
+    img.save(RAIZ / "assets/icono.ico", sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
+    (RAIZ / "frontend/public/favicon.svg").write_text(svg(), encoding="utf-8", newline="\n")
+    print("ok")

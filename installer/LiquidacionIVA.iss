@@ -41,6 +41,8 @@ CloseApplications=yes
 ; Uno por vez.
 SetupMutex=LiquidacionIVA-instalando
 WizardStyle=modern
+; Que Windows vuelva a leer los íconos al terminar.
+ChangesAssociations=yes
 
 [Languages]
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -50,14 +52,16 @@ Name: "escritorio"; Description: "Crear un ícono en el Escritorio (atajo Ctrl+A
 
 [Files]
 Source: "..\dist\LiquidacionIVA\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Si se cambia el ícono, cambiarle el nombre acá: Windows recuerda el viejo por archivo.
+Source: "..\assets\icono.ico"; DestDir: "{app}"; DestName: "calculadora.ico"; Flags: ignoreversion
 
 [InstallDelete]
 ; Instalación limpia: que no queden archivos de una versión vieja.
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
-Name: "{autoprograms}\{#Nombre}"; Filename: "{app}\{#Exe}"
-Name: "{autodesktop}\{#Nombre}"; Filename: "{app}\{#Exe}"; HotKey: ctrl+alt+l; Tasks: escritorio
+Name: "{autoprograms}\{#Nombre}"; Filename: "{app}\{#Exe}"; IconFilename: "{app}\calculadora.ico"
+Name: "{autodesktop}\{#Nombre}"; Filename: "{app}\{#Exe}"; IconFilename: "{app}\calculadora.ico"; HotKey: ctrl+alt+l; Tasks: escritorio
 
 [Code]
 // Cuando se actualiza sola, la app manda /ESPERAR=1 (que termine de cerrarse) y
