@@ -7,7 +7,9 @@ import time
 
 from playwright.sync_api import Error, Page
 
-from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, esperar_red, navegador
+from ..lectores import numero
+from ..periodos import mes_anterior
+from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, a_https, caida, contenido, elegir_cuit, esperar_alguno, esperar_red, ir, navegador
 
 ESPERA_INGRESO_S = 60
 _ERROR_INGRESO = re.compile(
@@ -60,7 +62,7 @@ def _esperar(page: Page, pedido: Pedido, selector: str) -> None:
 
 def _entrar(page: Page, pedido: Pedido) -> None:
     pedido.paso("Entrando")
-    page.goto("https://auth.afip.gob.ar/contribuyente_/login.xhtml", timeout=60000)
+    ir(page, pedido, "https://auth.afip.gob.ar/contribuyente_/login.xhtml")
     page.fill("id=F1:username", pedido.usuario)
     page.click("id=F1:btnSiguiente")
     _esperar(page, pedido, "id=F1:password")
@@ -85,18 +87,32 @@ def _servicio(page: Page, nombre: str) -> Page:
     return nueva.value
 
 
-def _mis_retenciones(page: Page, pedido: Pedido) -> list[tuple[str, bytes]]:
-    pedido.paso("Abriendo Mis Retenciones")
-    hoja = _servicio(page, "Mis Retenciones")
-    aqui = hoja.locator('button:has-text("click aquí"), button:has-text("Click aquí")').first
-    if aqui.count() and aqui.is_visible():
+def _version_anterior(hoja: Page, pedido: Pedido) -> Page:
+    """Mis Retenciones abre en la versión nueva, que no deja elegir al cliente: hay que pasar a la anterior."""
+    for _ in range(3):
+        # Puede abrir en la misma pestaña o en otra.
+        hoja = hoja.context.pages[-1]
+        aqui = hoja.locator("button, a, span, [role=button]").filter(has_text=re.compile(r"^\s*click aqu[ií]\s*$", re.I)).last
+        cual = esperar_alguno(hoja, pedido, hoja.locator("select#cuitRetenido"), aqui)
+        if cual == 0:
+            return hoja
+        if cual is None:
+            break
+        pedido.paso("Pasando a la versión anterior de Mis Retenciones")
         aqui.click()
+        hoja.wait_for_timeout(3000)
         esperar_red(hoja)
-    archivos = []
-    for codigo, nombre in (("216", "SIRE-IVA"), ("767", "SICORE-IVA")):
+    raise FalloBot("No se pudo pasar a la versión anterior de Mis Retenciones, que es donde se elige el cliente. "
+                   "ARCA pudo haberla sacado.")
+
+
+def _mis_retenciones(page: Page, pedido: Pedido) -> None:
+    pedido.paso("Abriendo Mis Retenciones")
+    hoja = _version_anterior(_servicio(page, "Mis Retenciones"), pedido)
+
+    def consultar(codigo: str, nombre: str, clase: str) -> None:
         pedido.paso(f"Consultando {nombre}")
-        hoja.wait_for_selector("select#cuitRetenido", timeout=30000)
-        hoja.select_option("select#cuitRetenido", value=pedido.cuit)
+        elegir_cuit(hoja, "select#cuitRetenido", pedido.cuit, "ARCA (Mis Retenciones)")
         hoja.wait_for_timeout(1000)
         hoja.select_option("select#impuestos", value=codigo)
         hoja.wait_for_timeout(500)
@@ -104,46 +120,60 @@ def _mis_retenciones(page: Page, pedido: Pedido) -> list[tuple[str, bytes]]:
             hoja.locator(f'input[name="{campo}"]').fill(valor.replace("/", ""))
         hoja.click('input[value="Consultar"]')
         esperar_red(hoja)
-        hoja.wait_for_timeout(2000)
         exportar = hoja.locator('a:has-text("Exportar a Excel")').first
-        if exportar.count() and exportar.is_visible():
+        volver = hoja.locator('input[value="Volver"], button:has-text("Volver")').first
+        # Hasta que no aparece uno de los dos no se sabe si hubo: «todavía no cargó» no es «no hay datos».
+        if esperar_alguno(hoja, pedido, exportar, volver) is None:
+            raise FalloBot(f"ARCA no terminó de mostrar {nombre}: puede estar lenta. Probá de nuevo.")
+        hoja.wait_for_timeout(1500)
+        if exportar.is_visible():
             with hoja.expect_download(timeout=60000) as descarga:
                 exportar.click()
             original, datos = contenido(descarga.value)
-            archivos.append((f"ARCA - {nombre} - {original}", datos))
-            pedido.paso(f"Bajado {nombre}")
+            pedido.bajado(f"ARCA - {nombre} - {original}", datos, nombre)
         else:
             pedido.paso(f"Sin datos de {nombre} en el mes")
-            hoja.locator('input[value="Volver"], button:has-text("Volver")').first.click(force=True)
+            pedido.sin_datos.add(clase)
+            volver.click(force=True)
             esperar_red(hoja)
+
+    for codigo, nombre, clase in (("216", "SIRE-IVA", "arca_sire"), ("767", "SICORE-IVA", "arca")):
+        pedido.intentar(nombre, hoja, lambda c=codigo, n=nombre, k=clase: consultar(c, n, k))
     hoja.close()
-    return archivos
 
 
-def _sifere(hoja: Page, pedido: Pedido, ente: str, href: str, exportar: str) -> tuple[str, bytes] | None:
+def _seguir(hoja: Page, pedido: Pedido) -> None:
+    """Espera la pantalla siguiente de SIFERE."""
+    hoja.wait_for_timeout(1500)
+    a_https(hoja, pedido)
+    esperar_red(hoja)
+
+
+def _sifere(hoja: Page, pedido: Pedido, ente: str, href: str, exportar: str) -> None:
     pedido.paso(f"Consultando {ente}")
     hoja.locator('a:has-text("DEDUCCIONES")').first.hover()
     hoja.wait_for_timeout(600)
     hoja.locator(f'a[href="{href}"]').first.click()
-    hoja.wait_for_selector("select#mesDesdeStr", timeout=30000)
+    if esperar_alguno(hoja, pedido, hoja.locator("select#mesDesdeStr")) is None:
+        raise FalloBot("SIFERE Web no mostró el formulario de la consulta. Puede estar lento: probá de nuevo.")
     for lado in ("Desde", "Hasta"):
         hoja.select_option(f"select#mes{lado}Str", value=pedido.mes)
         hoja.select_option(f"select#anio{lado}Str", value=pedido.anio)
     hoja.click('input[type="submit"][value="Buscar"]')
-    esperar_red(hoja)
+    _seguir(hoja, pedido)
     hoja.wait_for_timeout(2000)
     detalle = hoja.locator('img[title="Ver Retenciones y Coeficientes"], img[title="Ver Retenciones"]').first
     if not detalle.count() or not detalle.is_visible():
-        pedido.paso(f"{ente}: sin recaudaciones en el mes")
-        return None
+        pedido.paso(f"{ente}: no muestra recaudaciones en el mes")
+        return
     detalle.click(force=True)
-    esperar_red(hoja)
+    _seguir(hoja, pedido)
     hoja.wait_for_timeout(2000)
     hoja.locator('a:has-text("Utilitarios")').first.hover()
     hoja.wait_for_timeout(800)
     boton = hoja.locator(exportar).first
     if not boton.count():
-        raise FalloBot(f"{ente}: no apareció el botón para exportar en SIFERE Web.")
+        raise FalloBot("No apareció el botón para exportar en SIFERE Web.")
     with hoja.expect_download(timeout=60000) as descarga:
         try:
             boton.click(force=True, timeout=10000)
@@ -151,31 +181,114 @@ def _sifere(hoja: Page, pedido: Pedido, ente: str, href: str, exportar: str) -> 
             # Si el menú lo deja tapado, el click se dispara sobre el elemento.
             boton.dispatch_event("click")
     nombre, datos = contenido(descarga.value)
-    pedido.paso(f"Bajado {ente}")
-    return f"{ente} - {nombre}", datos
+    pedido.bajado(f"{ente} - {nombre}", datos, ente)
 
 
-def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
-    with navegador() as page:
-        _entrar(page, pedido)
-        archivos = _mis_retenciones(page, pedido)
+# Los desplegables del resumen se reconocen por lo que ofrecen: jurisdicción, mes y año (desde y hasta).
+_DESPLEGABLES = r"""els => els.map((e, i) => {
+  const t = [...e.options].map((o) => o.text.trim());
+  const es = t.some((x) => /^9[0-2]\d\b/.test(x)) ? 'jurisdiccion' : t.some((x) => /^20\d\d$/.test(x)) ? 'anio' : t.some((x) => /^12$/.test(x)) ? 'mes' : '';
+  return {i, es, opciones: [...e.options].map((o) => [o.value, o.text.trim()])};
+})"""
+_FILAS_DDJJ = r"""() => [...document.querySelectorAll('tr')]
+  .map((f) => [...f.cells].map((c) => c.innerText.trim())).filter((f) => f.length >= 3 && /^20\d{4}$/.test(f[0]))"""
 
-        pedido.paso("Abriendo SIFERE Web")
+
+def leer_ddjj(filas: list[list[str]]) -> dict[str, float]:
+    """Anticipo, saldo a favor del fisco y saldo a favor del contribuyente: {"202609": 1234567.0}."""
+    salida = {}
+    for anticipo, fisco, contribuyente, *_ in filas:
+        a_pagar, a_favor = numero(fisco), numero(contribuyente)
+        if a_pagar is None or a_favor is None:
+            raise FalloBot("SIFERE mostró el resumen de declaraciones con un formato que no se reconoce.")
+        salida[anticipo] = round(a_favor - a_pagar, 2)
+    return salida
+
+
+def _saldos(hoja: Page, pedido: Pedido) -> None:
+    """Resumen de DDJJs y Pagos: con cuánto a favor cerró el mes anterior en cada jurisdicción. Solo consulta."""
+    pedido.paso("Abriendo el Resumen de DDJJs y Pagos")
+    hoja.locator("a").filter(has_text=re.compile(r"^\s*SIFERE\s*$")).first.hover()
+    hoja.wait_for_timeout(600)
+    hoja.locator("a").filter(has_text=re.compile(r"Resumen de DDJJ", re.I)).first.click()
+    if esperar_alguno(hoja, pedido, hoja.locator("select").filter(has=hoja.locator("option", has_text=re.compile(r"^\s*9[0-2]\d\b")))) is None:
+        raise FalloBot("SIFERE Web no mostró el Resumen de DDJJs y Pagos. Puede estar lento: probá de nuevo.")
+    anterior = mes_anterior(pedido.periodo)
+    for codigo in pedido.jurisdicciones:
+        pedido.paso(f"Consultando las declaraciones de la jurisdicción {codigo}")
+        desplegables = hoja.locator("select").evaluate_all(_DESPLEGABLES)
+
+        def elegir(cual: str, orden: int, buscado: str) -> bool:
+            d = [x for x in desplegables if x["es"] == cual][orden]
+            valor = next((v for v, t in d["opciones"] if t.startswith(buscado)), None)
+            if valor is None:
+                return False
+            hoja.locator("select").nth(d["i"]).select_option(value=valor)
+            return True
+        if not elegir("jurisdiccion", 0, str(codigo)):
+            pedido.problemas.append(f"El cliente no figura en la jurisdicción {codigo} en SIFERE: cargá su saldo anterior a mano.")
+            continue
+        # Hasta el mes que se liquida: así también se sabe si ya se presentó.
+        for orden, periodo in enumerate((anterior, pedido.periodo)):
+            if not elegir("anio", orden, periodo[:4]) or not elegir("mes", orden, periodo[5:]):
+                raise FalloBot(f"SIFERE no deja elegir el mes {periodo[5:]}/{periodo[:4]} en el resumen de declaraciones.")
+        hoja.locator('input[value="Buscar"], button:has-text("Buscar")').first.click()
+        _seguir(hoja, pedido)
+        titulo = hoja.get_by_text(re.compile(rf"\[\s*Jurisdicci\S+ {codigo}\b")).first
+        nada = hoja.get_by_text(re.compile(r"no (se encontraron|existen|hay|posee|registra)", re.I)).first
+        cual = esperar_alguno(hoja, pedido, titulo, nada)
+        if cual is None:
+            raise FalloBot(f"SIFERE no terminó de mostrar las declaraciones de la jurisdicción {codigo}. Probá de nuevo.")
+        pedido.ddjj[codigo] = leer_ddjj(hoja.evaluate(_FILAS_DDJJ)) if cual == 0 else {}
+
+
+def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False) -> None:
+    pedido.paso("Abriendo SIFERE Web")
+    for intento in (1, 2, 3):
         hoja = _servicio(page, "Sifere web - consultas")
-        elegir = hoja.locator("select#selectedCuit")
-        if elegir.count():
-            elegir.select_option(value=pedido.cuit)
-            hoja.wait_for_timeout(500)
-            hoja.click('input[type="submit"][value="Seleccionar"]')
-            esperar_red(hoja)
-        for ente, href, boton in (
-            ("SIRCREB", "srbPadron.do?method=buscarIn",
-             'a[onclick*="printPdf"], img[title*="pdf" i], a:has-text("Generar PDF"), a:has-text("PDF")'),
-            ("SIRTAC", "srtPadron.do?method=buscarIn",
-             'a[onclick*="printXls"], a[href*="printXls"], a[onclick*="xls" i], a[href*="xls" i], '
-             'img[title*="excel" i], img[title*="xls" i], a:has-text("Excel"), a:has-text("Exportar")'),
-        ):
-            archivo = _sifere(hoja, pedido, ente, href, boton)
-            if archivo:
-                archivos.append(archivo)
-        return archivos
+        menu = hoja.locator('a:has-text("DEDUCCIONES")').first
+        cual = esperar_alguno(hoja, pedido, hoja.locator("select#selectedCuit"), menu, segundos=90)
+        if not caida(hoja):
+            break
+        pedido.avisar("Camino: " + " > ".join(pedido.recorrido[-5:]))
+        if intento == 3:
+            raise FalloBot("El sitio de SIFERE (app1.comarb.gob.ar, de la Comisión Arbitral) no contesta: se probó 3 veces. "
+                           "Es del sitio, no del usuario ni de la clave. Reintentá más tarde.")
+        # Se abre de nuevo desde ARCA: el pase de ingreso sirve una sola vez.
+        pedido.paso("El sitio de SIFERE no contestó: se abre de nuevo")
+        hoja.close()
+        page.bring_to_front()
+    if cual == 0:
+        elegir_cuit(hoja, "select#selectedCuit", pedido.cuit, "SIFERE Web")
+        hoja.wait_for_timeout(500)
+        hoja.click('input[type="submit"][value="Seleccionar"]')
+        cual = esperar_alguno(hoja, pedido, menu)
+    if cual is None:
+        raise FalloBot("SIFERE Web no terminó de abrir: no apareció el menú «Deducciones». Puede estar lento o pedir algo en pantalla.")
+    pedido.intentar("Saldos a favor del mes anterior", hoja, lambda: _saldos(hoja, pedido))
+    if solo_saldos:
+        return
+    for ente, href, boton in (
+        ("SIRCREB", "srbPadron.do?method=buscarIn",
+         'a[onclick*="printPdf"], img[title*="pdf" i], a:has-text("Generar PDF"), a:has-text("PDF")'),
+        ("SIRTAC", "srtPadron.do?method=buscarIn",
+         'a[onclick*="printXls"], a[href*="printXls"], a[onclick*="xls" i], a[href*="xls" i], '
+         'img[title*="excel" i], img[title*="xls" i], a:has-text("Excel"), a:has-text("Exportar")'),
+    ):
+        pedido.intentar(ente, hoja, lambda e=ente, h=href, b=boton: _sifere(hoja, pedido, e, h, b))
+
+
+def bajar(pedido: Pedido) -> None:
+    with navegador(pedido) as page:
+        _entrar(page, pedido)
+        # Cada servicio por separado: si SIFERE no abre, lo de Mis Retenciones no se pierde.
+        pedido.intentar("Mis Retenciones", page, lambda: _mis_retenciones(page, pedido))
+        page.bring_to_front()
+        pedido.intentar("SIFERE Web", page, lambda: _sifere_web(page, pedido))
+
+
+def bajar_saldos(pedido: Pedido) -> None:
+    """Solo los saldos a favor del mes anterior, sin bajar nada más."""
+    with navegador(pedido) as page:
+        _entrar(page, pedido)
+        _sifere_web(page, pedido, solo_saldos=True)

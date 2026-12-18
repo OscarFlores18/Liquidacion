@@ -13,7 +13,7 @@ from urllib.parse import urljoin
 
 from playwright.sync_api import Page
 
-from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, navegador
+from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, ir, navegador
 
 INGRESO = (
     "https://connect.visma.com/?returnUrl=%2Fconnect%2Fauthorize%2Fcallback%3Fredirect_uri%3Dhttps%253A%252F%252Fxubio.com"
@@ -44,7 +44,7 @@ def _cerrar_cartel(page: Page) -> None:
 
 def _entrar(page: Page, pedido: Pedido) -> None:
     pedido.paso("Entrando")
-    page.goto(INGRESO, timeout=60000)
+    ir(page, pedido, INGRESO)
     cookies = page.locator("#onetrust-reject-all-handler, #onetrust-accept-btn-handler").first
     page.locator("#Username").or_(cookies).first.wait_for()
     if cookies.is_visible():
@@ -105,7 +105,7 @@ def _menu(page: Page, href: str) -> None:
     page.mouse.move(0, 0)
 
 
-def _libro(page: Page, pedido: Pedido, libro: str) -> tuple[str, bytes] | None:
+def _libro(page: Page, pedido: Pedido, libro: str) -> None:
     pedido.paso(f"Abriendo el Libro IVA {libro}")
     _menu(page, f"/NXV/impuestos/libro-iva-{libro.lower()}")
     contenedor = f"#libro-iva-{libro.lower()} iframe"
@@ -145,16 +145,16 @@ def _libro(page: Page, pedido: Pedido, libro: str) -> tuple[str, bytes] | None:
             with page.expect_download(timeout=60000) as descarga:
                 exportar.click()
             nombre, datos = contenido(descarga.value)
-            pedido.paso(f"Bajado el Libro IVA {libro}")
-            return f"Xubio - IVA {libro} - {nombre}", datos
+            return pedido.bajado(f"Xubio - IVA {libro} - {nombre}", datos, f"Libro IVA {libro}")
         if vacio.is_visible():
             pedido.paso(f"No hay {libro} en el mes")
-            return None
+            pedido.sin_datos.add(libro.lower())
+            return
         page.wait_for_timeout(1000)
     raise FalloBot(f"Xubio tardó más de 3 minutos en armar el Libro IVA {libro}.")
 
 
-def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> tuple[str, bytes]:
+def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> None:
     pedido.paso("Abriendo Retenciones y Percepciones")
     _menu(page, "/NXV/impuestos/retenciones-y-percepciones")
     page.locator("#FAFWebReportFilterPopupDiv").wait_for(state="visible", timeout=30000)
@@ -180,14 +180,13 @@ def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> tuple[str, bytes]
     with page.expect_download(timeout=60000) as descarga:
         page.locator('li:has-text("Exportar a Excel")').first.click(force=True)
     nombre, datos = contenido(descarga.value)
-    pedido.paso("Bajado el informe de retenciones y percepciones")
-    return f"Xubio - {nombre}", datos
+    pedido.bajado(f"Xubio - {nombre}", datos, "informe de retenciones y percepciones")
 
 
-def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
-    with navegador() as page:
+def bajar(pedido: Pedido) -> None:
+    with navegador(pedido) as page:
         _entrar(page, pedido)
         _elegir_empresa(page, pedido)
-        archivos = [a for a in (_libro(page, pedido, "Ventas"), _libro(page, pedido, "Compras")) if a]
-        archivos.append(_retenciones_y_percepciones(page, pedido))
-        return archivos
+        pedido.intentar("Libro IVA Ventas", page, lambda: _libro(page, pedido, "Ventas"))
+        pedido.intentar("Libro IVA Compras", page, lambda: _libro(page, pedido, "Compras"))
+        pedido.intentar("Retenciones y Percepciones", page, lambda: _retenciones_y_percepciones(page, pedido))

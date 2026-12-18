@@ -7,19 +7,26 @@ from datetime import datetime
 
 from . import almacen, credenciales
 from .bots import agip, arba, arca, xubio
-from .bots.comun import Cancelado, FalloBot, Pedido
-from .lectores import ArchivoInvalido, Lectura, leer
+from .bots.comun import Cancelado, Pedido, explicar
+from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 
 SITIOS = {"xubio": ("Xubio", xubio), "agip": ("AGIP", agip), "arba": ("ARBA", arba), "arca": ("ARCA", arca)}
+SOLO_SALDOS = "sifere"  # La misma cuenta de ARCA, pero solo los saldos a favor del mes anterior.
+SITIOS[SOLO_SALDOS] = ("SIFERE", arca)
 
 _candado = threading.Lock()
 _cancelar = threading.Event()
+_capturas: dict[str, bytes] = {}  # Solo en memoria: la pantalla puede mostrar datos del cliente.
 _estado: dict = {"activa": False, "liquidacion": None, "sitios": [], "registro": []}
 
 
 def estado() -> dict:
     with _candado:
         return {**_estado, "sitios": [dict(s) for s in _estado["sitios"]], "registro": list(_estado["registro"][-200:])}
+
+
+def captura(sitio: str) -> bytes | None:
+    return _capturas.get(sitio)
 
 
 def cancelar() -> None:
@@ -31,14 +38,19 @@ def _anotar(texto: str) -> None:
         _estado["registro"].append({"hora": datetime.now().strftime("%H:%M:%S"), "texto": texto})
 
 
-def _marcar(sitio: str, situacion: str, detalle: str = "") -> None:
+def _marcar(sitio: str, situacion: str, detalle: str = "", problemas: list[str] | None = None) -> None:
     with _candado:
         for s in _estado["sitios"]:
             if s["clave"] == sitio:
-                s.update(estado=situacion, detalle=detalle)
+                s.update(estado=situacion, detalle=detalle, problemas=problemas or [], captura=sitio in _capturas)
+
+
+def _cuenta_de(sitio: str) -> str:
+    return "arca" if sitio == SOLO_SALDOS else sitio
 
 
 def _cuenta(sitio: str, cliente_id: str) -> tuple[str, str] | None:
+    sitio = _cuenta_de(sitio)
     return credenciales.leer(sitio, None if sitio == credenciales.XUBIO else cliente_id)
 
 
@@ -48,15 +60,20 @@ def iniciar(liquidacion_id: str, sitios: list[str]) -> None:
     sitios = [s for s in SITIOS if s in sitios]
     if not sitios:
         raise ValueError("Elegí al menos un sitio.")
-    faltan = [SITIOS[s][0] for s in sitios if not _cuenta(s, cliente["id"])]
+    faltan = [SITIOS[_cuenta_de(s)][0] for s in sitios if not _cuenta(s, cliente["id"])]
     if faltan:
         raise ValueError(f"Falta cargar la clave de {', '.join(faltan)} en Clientes.")
     with _candado:
         if _estado["activa"]:
             raise ValueError("Ya hay una descarga en curso: esperá a que termine o cancelala.")
         _cancelar.clear()
-        _estado.update(activa=True, liquidacion=liquidacion_id, registro=[],
-                       sitios=[{"clave": s, "nombre": SITIOS[s][0], "estado": "pendiente", "detalle": ""} for s in sitios])
+        # Al reintentar un sitio queda a la vista cómo terminaron los otros.
+        otros = {s["clave"]: s for s in _estado["sitios"] if s["clave"] not in sitios} if _estado["liquidacion"] == liquidacion_id else {}
+        for s in list(_capturas):
+            if s not in otros:
+                del _capturas[s]
+        nuevos = {s: {"clave": s, "nombre": SITIOS[s][0], "estado": "pendiente", "detalle": "", "problemas": [], "captura": False} for s in sitios}
+        _estado.update(activa=True, liquidacion=liquidacion_id, registro=[], sitios=[{**otros, **nuevos}[s] for s in SITIOS if s in otros or s in nuevos])
     threading.Thread(target=_correr, args=(liq, cliente, sitios), daemon=True).start()
 
 
@@ -67,43 +84,84 @@ def _correr(liq: dict, cliente: dict, sitios: list[str]) -> None:
                 _marcar(sitio, "cancelado")
                 continue
             _marcar(sitio, "procesando")
-            try:
-                _marcar(sitio, "ok", _bajar_y_cargar(sitio, liq, cliente))
-            except Cancelado:
-                _marcar(sitio, "cancelado")
-            except (FalloBot, ArchivoInvalido, almacen.NoExiste) as e:
-                _marcar(sitio, "error", str(e.args[0]))
-            except Exception as e:
-                if type(e).__name__ == "TargetClosedError":
-                    _marcar(sitio, "error", "Se cerró la ventana de Chrome antes de terminar. "
-                                            "Probá de nuevo y dejala abierta hasta que el bot la cierre.")
-                    continue
-                # El detalle técnico puede traer lo que se escribió en el formulario: no se muestra.
-                _marcar(sitio, "error", f"{SITIOS[sitio][0]} no respondió como se esperaba ({type(e).__name__}). "
-                                        "Probá de nuevo o cargá el archivo a mano.")
+            _un_sitio(sitio, liq, cliente)
     finally:
         with _candado:
             _estado["activa"] = False
 
 
-def _bajar_y_cargar(sitio: str, liq: dict, cliente: dict) -> str:
+def _un_sitio(sitio: str, liq: dict, cliente: dict) -> None:
+    """Corre un bot y carga todo lo que haya llegado a bajar, aunque después haya fallado."""
     nombre, bot = SITIOS[sitio]
-    usuario, clave = _cuenta(sitio, cliente["id"])
-    archivos = bot.bajar(Pedido(
-        cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=liq["periodo"], usuario=usuario, clave=clave,
-        avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar))
+    cuenta = _cuenta(sitio, cliente["id"])
+    if not cuenta:
+        return _marcar(sitio, "error", f"Falta la clave de {SITIOS[_cuenta_de(sitio)][0]} en Clientes.")
+    pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=liq["periodo"], usuario=cuenta[0], clave=cuenta[1],
+                    jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]],
+                    avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar)
+    cancelado = False
+    try:
+        (bot.bajar_saldos if sitio == SOLO_SALDOS else bot.bajar)(pedido)
+    except Cancelado:
+        cancelado = True
+    except Exception as e:
+        pedido.problemas.append(explicar(e, pedido.ultimo_paso))
+    if pedido.captura:
+        _capturas[sitio] = pedido.captura
+    try:
+        cargadas = _cargar(liq, pedido)
+    except Exception as e:
+        cargadas = []
+        pedido.problemas.append(str(e.args[0]) if isinstance(e, almacen.NoExiste) else f"No se pudo guardar lo bajado ({type(e).__name__}).")
+    detalle = f"Cargado: {', '.join(cargadas)}." if cargadas else ""
+    if cancelado:
+        _marcar(sitio, "cancelado", detalle)
+    elif pedido.problemas:
+        _marcar(sitio, "parcial" if cargadas else "error", detalle, pedido.problemas)
+    else:
+        _marcar(sitio, "ok", detalle or "Sin movimientos en el mes")
 
+
+def _cargar(liq: dict, pedido: Pedido) -> list[str]:
+    """Lee cada archivo por separado: uno que venga mal no arrastra a los demás."""
     carpeta = almacen.DATOS / "descargas" / liq["id"]
-    carpeta.mkdir(parents=True, exist_ok=True)
-    lectura = Lectura()
-    for archivo, datos in archivos:
+    grupos: list[tuple[str, bytes, Lectura]] = []
+    for archivo, datos in pedido.bajados:
         seguro = "".join(c for c in archivo if c.isalnum() or c in "._- ").strip()
+        carpeta.mkdir(parents=True, exist_ok=True)
         (carpeta / seguro).write_bytes(datos)
-        lectura.sumar(leer(archivo, datos))
-    if not lectura.clases:
-        return "Sin movimientos en el mes"
+        try:
+            lectura = leer(archivo, datos)
+            verificar(lectura, pedido.cuit, pedido.periodo)
+        except NoHaceFalta:
+            continue
+        except ArchivoInvalido as e:
+            # Lo que vino mal no pisa lo que ya estaba cargado.
+            pedido.problemas.append(f"«{archivo}» vino mal: {e.args[0]}")
+            continue
+        igual = next((g for g in grupos if g[2].clases & lectura.clases), None)
+        if igual:
+            igual[2].sumar(lectura)
+        else:
+            grupos.append((archivo, datos, lectura))
+    leidas = {c for g in grupos for c in g[2].clases}
+    vacias = pedido.sin_datos - leidas
+    if not leidas and not vacias and not pedido.ddjj:
+        return []
     with almacen.candado:
         # Se vuelve a leer: la persona pudo cargar saldos mientras el bot trabajaba.
         actual = almacen.liquidacion(liq["id"])
-        almacen.guardar_liquidacion(almacen.incorporar(actual, f"Bajado de {nombre}", lectura))
-    return f"{len(archivos)} archivo(s) cargado(s)"
+        for archivo, datos, lectura in grupos:
+            almacen.incorporar(actual, archivo, lectura, almacen.guardar_original(actual, archivo, datos))
+        for clase in sorted(vacias):
+            antes = next((a["cantidad"] for a in actual["archivos"] if a["clase"] == clase), 0)
+            if antes:
+                # Un «no hay datos» puede ser un mal momento del sitio: no borra lo que ya estaba.
+                vacias.discard(clase)
+                pedido.problemas.append(f"El sitio dice que no hay {CLASES[clase]}, pero ya había {antes} registros cargados: se dejaron. Revisalo.")
+                continue
+            almacen.incorporar(actual, "El bot consultó y no había", Lectura(clases={clase}))
+        saldos, dudas = almacen.aplicar_ddjj(actual, pedido.ddjj) if pedido.ddjj else ([], [])
+        pedido.problemas += dudas
+        almacen.guardar_liquidacion(actual)
+    return saldos + [CLASES[c] for c in CLASES if c in leidas] + [f"{CLASES[c]} (sin movimientos)" for c in CLASES if c in vacias]

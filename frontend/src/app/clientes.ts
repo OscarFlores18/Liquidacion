@@ -1,52 +1,96 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { CargaClientes } from './clientes-carga';
 import { Api } from './core/api';
 import { CuitPipe, ImportePipe } from './core/formato';
-import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, Sistema } from './core/modelos';
+import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, Sistema, nombreJurisdiccion } from './core/modelos';
 import { Avisos, CampoCuenta, CampoImporte } from './core/ui';
 
 const NUEVO: DatosCliente = {
-  nombre: '', cuit: '',
+  nombre: '', cuit: '', categoria: 'ri',
   jurisdicciones: [{ codigo: 901, coeficiente: 0, alicuota: 3 }, { codigo: 902, coeficiente: 0, alicuota: 1.5 }],
 };
+
+type Filtro = 'todos' | 'completos' | 'faltantes';
+
+const sumar = (filas: JurisdiccionCliente[]) => Math.round(filas.reduce((s, j) => s + j.coeficiente, 0) * 1e6) / 1e6;
+
+/** Lo que le falta a un cliente para liquidar y para que entren los bots. */
+function faltantes(c: Cliente): string[] {
+  const hay = (codigo: number) => c.jurisdicciones.some((j) => j.codigo === codigo);
+  const falta: string[] = [];
+  if (sumar(c.jurisdicciones) !== 1) falta.push('coeficientes');
+  if (hay(901) && !c.claves.agip.cargada) falta.push('clave de AGIP');
+  if (hay(902) && !c.claves.arba.cargada) falta.push('clave de ARBA');
+  if (!c.claves.arca.cargada) falta.push('clave de ARCA');
+  return falta;
+}
+
+const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 /** Datos fijos de cada cliente: coeficientes, alícuotas y las claves que usan los bots. */
 @Component({
   selector: 'app-clientes',
-  imports: [CampoCuenta, CampoImporte, CuitPipe, ImportePipe],
+  imports: [CampoCuenta, CampoImporte, CargaClientes, CuitPipe, ImportePipe],
   template: `
     <div class="ej-cab-fila">
       <div class="ej-cab-info">
         <h2 class="mf-titulo-pantalla">Clientes</h2>
         <p class="mf-sub">Los coeficientes y alícuotas se copian a cada liquidación nueva.</p>
       </div>
-      <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" (click)="config.click()"
-        title="El config.json de la app de escritorio: trae clientes, coeficientes y claves">Importar config.json</button>
-      <input #config type="file" accept=".json" hidden (change)="importar(config)" />
+      <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [attr.aria-expanded]="cargando()" (click)="cargando.set(!cargando())">Cargar desde Excel o texto</button>
       <button type="button" class="mf-btn mf-btn-chico" (click)="elegir(null)">Nuevo cliente</button>
     </div>
 
+    @if (cargando()) { <app-clientes-carga (cerrar)="terminarCarga($event)" /> }
+
     <div class="lq-clientes">
-      <section class="mf-panel" aria-label="Lista de clientes">
-        @for (c of clientes(); track c.id) {
-          <button type="button" class="mf-item" [class.mf-item-elegido]="c.id === elegidoId()" [attr.aria-pressed]="c.id === elegidoId()" (click)="elegir(c)">
-            <span class="lq-item-texto"><strong>{{ c.nombre }}</strong><span class="mf-ayuda">{{ c.cuit | cuit }}</span></span>
-          </button>
-        } @empty {
-          <p class="mf-vacio">Todavía no hay clientes.</p>
-        }
-      </section>
+      <div class="lq-columna">
+        <section class="mf-panel" aria-labelledby="t-lista">
+          <div class="mf-panel-titulo"><h2 id="t-lista">Listado</h2><span class="mf-sub">{{ visibles().length }} de {{ clientes().length }}</span></div>
+          <input class="mf-input" type="search" placeholder="Buscar nombre o CUIT…" aria-label="Buscar cliente" [value]="busqueda()" (input)="busqueda.set($any($event.target).value)" />
+          <div class="cl-filtros" role="group" aria-label="Filtrar clientes">
+            @for (f of filtros(); track f.id) {
+              <button type="button" class="cl-filtro" [attr.aria-pressed]="filtro() === f.id" (click)="filtro.set(f.id)">{{ f.texto }} <span>{{ f.cantidad }}</span></button>
+            }
+          </div>
+          <div class="cl-lista">
+            @for (c of visibles(); track c.id) {
+              <button type="button" class="cl-item" [class.cl-item-elegido]="c.id === elegidoId()" [attr.aria-pressed]="c.id === elegidoId()" (click)="elegir(c)">
+                <strong>{{ c.nombre }}</strong>
+                <span class="cl-item-fila">
+                  <span class="mf-ayuda">{{ c.cuit | cuit }}</span>
+                  @if (falta(c).length) { <span class="mf-badge mf-badge-aviso" [title]="'Falta: ' + falta(c).join(', ')">Falta{{ falta(c).length > 1 ? 'n ' + falta(c).length : ' 1' }}</span> }
+                  @else { <span class="mf-badge mf-badge-ok">Completo</span> }
+                </span>
+              </button>
+            } @empty {
+              <p class="mf-vacio">{{ clientes().length ? 'Ningún cliente coincide.' : 'Todavía no hay clientes. Cargalos desde un Excel o de a uno.' }}</p>
+            }
+          </div>
+        </section>
+
+        <section class="mf-panel cl-xubio" aria-labelledby="t-xubio">
+          <div class="mf-panel-titulo"><h2 id="t-xubio">Xubio del estudio</h2><span class="mf-sub">La misma para todos</span></div>
+          <app-cuenta nombre="Xubio" rotuloUsuario="Correo" [cargada]="xubio().cargada" [usuario]="xubio().usuario" (guardar)="guardarXubio($event)" />
+        </section>
+      </div>
 
       <div class="lq-columna">
         <form class="mf-panel mf-panel-acento" (submit)="$event.preventDefault(); guardar()">
-          <div class="mf-panel-titulo"><h2>{{ elegidoId() ? 'Datos del cliente' : 'Cliente nuevo' }}</h2></div>
+          <div class="mf-panel-titulo">
+            <h2>{{ elegido()?.nombre ?? 'Cliente nuevo' }}</h2>
+            @if (elegido(); as c) {
+              @if (falta(c).length) { <span class="mf-sub">Falta: {{ falta(c).join(', ') }}</span> } @else { <span class="mf-badge mf-badge-ok">Completo</span> }
+            }
+          </div>
           <div class="lq-dos">
             <label class="mf-campo">
               <span>Nombre (igual que en Xubio)</span>
-              <input class="mf-input" type="text" [value]="datos().nombre" (input)="cambiar({ nombre: $any($event.target).value })" />
+              <input class="mf-input" type="text" maxlength="120" [value]="datos().nombre" (input)="cambiar({ nombre: $any($event.target).value })" />
             </label>
             <label class="mf-campo">
               <span>CUIT</span>
-              <input class="mf-input" type="text" inputmode="numeric" placeholder="30-12345678-9" [value]="datos().cuit | cuit" (change)="cambiar({ cuit: $any($event.target).value.trim() })" />
+              <input class="mf-input" type="text" inputmode="numeric" placeholder="30-12345678-9" [value]="datos().cuit | cuit" (input)="cambiar({ cuit: $any($event.target).value.replace(noDigitos, '') })" />
             </label>
             <label class="mf-campo">
               <span>Categoría</span>
@@ -56,20 +100,31 @@ const NUEVO: DatosCliente = {
             </label>
           </div>
 
-          <h3>Jurisdicciones</h3>
+          <div class="cl-reparto-cab">
+            <h3>Jurisdicciones</h3>
+            <span class="mf-badge" [class.mf-badge-ok]="suma() === 1" [class.mf-badge-aviso]="suma() !== 1">
+              {{ suma() === 1 ? 'Los coeficientes suman 1' : 'Suman ' + (suma() | importe: 4) + ': tienen que sumar 1' }}
+            </span>
+          </div>
+          <div class="cl-reparto" aria-hidden="true">
+            @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
+              <span [class]="'cl-tono-' + (i % 5)" [style.width.%]="(j.coeficiente / mayor()) * 100"></span>
+            }
+          </div>
           <table class="mf-tabla lq-jurisdicciones">
             <thead><tr><th>Jurisdicción</th><th class="num">Coeficiente</th><th class="num">Alícuota %</th><th><span class="sr-only">Quitar</span></th></tr></thead>
             <tbody>
               @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
                 <tr>
-                  <td>{{ j.codigo }} {{ nombre(j.codigo) }}</td>
+                  <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong></td>
                   <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /></td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>
+              } @empty {
+                <tr><td colspan="4" class="mf-tenue">Agregá al menos una jurisdicción.</td></tr>
               }
             </tbody>
-            <tfoot><tr><td>Suma</td><td class="num" [class.lq-mal]="suma() !== 1"><strong>{{ suma() | importe: 4 }}</strong></td><td colspan="2"></td></tr></tfoot>
           </table>
           <div class="lq-pie-form">
             <select #otra class="mf-select mf-ajustable" aria-label="Agregar jurisdicción" (change)="agregar(otra)">
@@ -77,25 +132,23 @@ const NUEVO: DatosCliente = {
               @for (j of disponibles(); track j[0]) { <option [value]="j[0]">{{ j[0] }} {{ j[1] }}</option> }
             </select>
             <span class="flex-1"></span>
-            @if (elegidoId()) { <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="borrar()">Borrar cliente</button> }
-            <button type="submit" class="mf-btn mf-btn-chico" [disabled]="!datos().nombre.trim() || !datos().cuit">Guardar</button>
+            @if (elegidoId()) {
+              @if (sinGuardar()) { <span class="cl-ojo">Cambios sin guardar</span> }
+              <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="borrar()">Borrar cliente</button>
+            }
+            <button type="submit" class="mf-btn mf-btn-chico" [disabled]="!datos().nombre.trim() || !datos().cuit || !sinGuardar()">Guardar</button>
           </div>
         </form>
 
-        @if (elegido(); as c) {
+        <!-- Con @for y el id, al cambiar de cliente no queda escrita la clave del anterior. -->
+        @for (c of elegidos(); track c.id) {
           <section class="mf-panel" aria-labelledby="t-claves">
-            <div class="mf-panel-titulo"><h2 id="t-claves">Claves de {{ c.nombre }}</h2></div>
-            <p class="mf-ayuda mb-3">Las usan los bots. Quedan en el Administrador de credenciales de Windows y la página nunca las muestra.</p>
+            <div class="mf-panel-titulo"><h2 id="t-claves">Claves para los bots</h2><span class="mf-sub">Quedan guardadas en Windows; la página nunca las muestra</span></div>
             @for (s of sistemas; track s[0]) {
               <app-cuenta [nombre]="s[1]" [cargada]="c.claves[s[0]].cargada" [usuario]="c.claves[s[0]].usuario" (guardar)="guardarClave(c, s[0], $event)" />
             }
           </section>
         }
-
-        <section class="mf-panel" aria-labelledby="t-xubio">
-          <div class="mf-panel-titulo"><h2 id="t-xubio">Xubio del estudio</h2><span class="mf-sub">La misma para todos los clientes</span></div>
-          <app-cuenta nombre="Xubio" rotuloUsuario="Correo" [cargada]="xubio().cargada" [usuario]="xubio().usuario" (guardar)="guardarXubio($event)" />
-        </section>
       </div>
     </div>
   `,
@@ -104,28 +157,71 @@ export class PantallaClientes {
   private readonly api = inject(Api);
   private readonly avisos = inject(Avisos);
   protected readonly sistemas: [Sistema, string][] = [['agip', 'AGIP'], ['arba', 'ARBA'], ['arca', 'ARCA']];
+  protected readonly noDigitos = /\D/g;
+  protected readonly nombre = nombreJurisdiccion;
+  protected readonly falta = faltantes;
   protected readonly clientes = signal<Cliente[]>([]);
   protected readonly xubio = signal<Cuenta>({ usuario: '', cargada: false });
+  protected readonly cargando = signal(false);
+  protected readonly busqueda = signal('');
+  protected readonly filtro = signal<Filtro>('todos');
   protected readonly elegidoId = signal<string | null>(null);
   protected readonly datos = signal<DatosCliente>(NUEVO);
+  private readonly original = signal<DatosCliente>(NUEVO);
   protected readonly elegido = computed(() => this.clientes().find((c) => c.id === this.elegidoId()));
-  protected readonly suma = computed(() => Math.round(this.datos().jurisdicciones.reduce((s, j) => s + j.coeficiente, 0) * 1e6) / 1e6);
+  protected readonly elegidos = computed(() => this.clientes().filter((c) => c.id === this.elegidoId()));
+  protected readonly sinGuardar = computed(() => JSON.stringify(this.datos()) !== JSON.stringify(this.original()));
+  protected readonly suma = computed(() => sumar(this.datos().jurisdicciones));
+  /** El ancho total de la barra: si los coeficientes pasan de 1, se achican para entrar. */
+  protected readonly mayor = computed(() => Math.max(this.suma(), 1));
   protected readonly disponibles = computed(() => JURISDICCIONES.filter(([c]) => !this.datos().jurisdicciones.some((j) => j.codigo === c)));
+  protected readonly filtros = computed<{ id: Filtro; texto: string; cantidad: number }[]>(() => {
+    const todos = this.clientes().length;
+    const completos = this.clientes().filter((c) => !faltantes(c).length).length;
+    return [
+      { id: 'todos', texto: 'Todos', cantidad: todos },
+      { id: 'completos', texto: 'Completos', cantidad: completos },
+      { id: 'faltantes', texto: 'Incompletos', cantidad: todos - completos },
+    ];
+  });
+  protected readonly visibles = computed(() => {
+    const buscado = plano(this.busqueda().trim());
+    const digitos = /^[\d-]+$/.test(buscado) ? buscado.replace(/-/g, '') : '';
+    return this.clientes().filter((c) =>
+      (this.filtro() === 'todos' || (this.filtro() === 'completos') === !faltantes(c).length) &&
+      (plano(c.nombre).includes(buscado) || (digitos !== '' && c.cuit.includes(digitos))));
+  });
 
   constructor() {
     void this.hacer(async () => {
       await this.traer();
-      this.elegir(this.clientes()[0] ?? null);
+      this.abrir(this.clientes()[0] ?? null);
     });
   }
 
-  protected nombre(codigo: number): string {
-    return JURISDICCIONES.find(([c]) => c === codigo)?.[1] ?? '';
+  protected async elegir(c: Cliente | null): Promise<void> {
+    if (this.sinGuardar() && !(await this.avisos.confirmar('¿Descartar los cambios?', 'Hay cambios sin guardar en este cliente.', 'Descartar'))) return;
+    this.abrir(c);
   }
 
-  protected elegir(c: Cliente | null): void {
+  private abrir(c: Cliente | null): void {
+    const datos: DatosCliente = c ? { nombre: c.nombre, cuit: c.cuit, categoria: c.categoria ?? 'ri', jurisdicciones: c.jurisdicciones } : NUEVO;
     this.elegidoId.set(c?.id ?? null);
-    this.datos.set(c ? { nombre: c.nombre, cuit: c.cuit, categoria: c.categoria, jurisdicciones: c.jurisdicciones } : NUEVO);
+    this.datos.set(datos);
+    this.original.set(datos);
+  }
+
+  protected terminarCarga(id: string | null): void {
+    this.cargando.set(false);
+    if (!id) return;
+    void this.hacer(async () => {
+      const abierto = this.elegidoId();
+      const pendiente = this.sinGuardar();
+      await this.traer();
+      // Lo que se estaba escribiendo a mano no se pierde.
+      if (pendiente) return;
+      this.abrir(this.clientes().find((c) => c.id === id) ?? this.clientes().find((c) => c.id === abierto) ?? null);
+    });
   }
 
   protected cambiar(parte: Partial<DatosCliente>): void {
@@ -152,7 +248,7 @@ export class PantallaClientes {
     return this.hacer(async () => {
       const c = await this.api.guardarCliente(this.datos(), this.elegidoId() ?? undefined);
       await this.traer();
-      this.elegir(c);
+      this.abrir(c);
       this.avisos.listo('Cliente guardado');
     });
   }
@@ -163,7 +259,7 @@ export class PantallaClientes {
     await this.hacer(async () => {
       await this.api.borrarCliente(c.id);
       await this.traer();
-      this.elegir(this.clientes()[0] ?? null);
+      this.abrir(this.clientes()[0] ?? null);
     });
   }
 
@@ -180,19 +276,6 @@ export class PantallaClientes {
       await this.api.guardarXubio(cuenta.usuario, cuenta.clave);
       await this.traer();
       this.avisos.listo('Clave de Xubio guardada');
-    });
-  }
-
-  protected importar(campo: HTMLInputElement): Promise<void> {
-    const archivo = campo.files?.[0];
-    campo.value = '';
-    return this.hacer(async () => {
-      if (!archivo) return;
-      const r = await this.api.importarClientes(archivo);
-      await this.traer();
-      this.elegir(this.clientes()[0] ?? null);
-      this.avisos.listo(`${r.nuevos} cliente(s) nuevo(s) de ${r.total}. Se guardaron sus claves.`);
-      if (r.omitidos.length) this.avisos.error(`Sin CUIT válido, no se cargaron: ${r.omitidos.join(', ')}`);
     });
   }
 

@@ -13,11 +13,27 @@ Abre http://localhost:4230. La primera vez instala las dependencias. Necesita Py
 
 ## Uso
 
-1. **Clientes**: nombre (igual que en Xubio), CUIT, coeficientes, alícuotas y claves. También se puede
-   importar el `config.json` de la app de escritorio.
-2. **Liquidaciones**: crear el mes, o soltar un FO 04-03 ya armado.
-3. **Archivos**: bajar con los bots o soltar las descargas. El tipo de archivo se reconoce por el contenido.
-4. Revisar **Controles**, completar saldos anteriores si faltan y **Descargar Excel** (sale con fórmulas).
+1. **Clientes**: nombre (igual que en Xubio), CUIT, coeficientes, alícuotas y claves. Se cargan a mano, con un
+   Excel (hay un modelo para bajar) o pegando un texto. Antes de guardar muestra qué es nuevo y qué cambia.
+2. **Liquidaciones**: crear el mes, o soltar un FO 04-03 ya armado. Cada mes se hace en cuatro pasos:
+   1. **Archivos**: cargarlos a mano (se reconoce solo qué es cada uno) o pedirle a un bot que los baje.
+      **Vista previa** muestra el archivo y lo que se tomó de él.
+   2. **Revisión**: lo que hay que corregir, con el motivo y cómo se arregla.
+   3. **Cálculo**: Ingresos Brutos, IVA, asientos, saldos anteriores de IVA y vencimiento.
+   4. **Excel**: la hoja «Liq» y el borrador en pantalla, y los dos para bajar con fórmulas. «Comparar con mi
+      Excel» pone la hoja de la página al lado de la de un FO 04-03 ya hecho, recuadro por recuadro, y explica
+      qué cambia y por qué.
+3. **Probar un Excel**: arma la «Liq» solo con las ventas, compras y percepciones de un FO 04-03, la pone al
+   lado de la que trae y deja bajar el archivo armado. No guarda nada.
+
+Hasta que no estén los archivos obligatorios, los pasos 2 a 4 quedan bloqueados y no se puede bajar el
+Excel. Si de algo no hubo movimientos, se marca «No hubo en el mes».
+
+### Si un bot falla
+
+Lo que llegó a bajar queda cargado. En **Archivos** dice en qué paso frenó, muestra la pantalla del sitio
+y deja reintentar solo ese. También explica cómo bajarlo a mano. Un archivo de otro mes o de otro CUIT no
+se carga, y una descarga fallida no pisa lo que ya estaba bien.
 
 ### Archivos que hacen falta
 
@@ -37,16 +53,50 @@ Los coeficientes, las alícuotas, el vencimiento y los saldos del primer mes se 
 
 Al crear un mes, los saldos a favor se toman del mes anterior si está cargado.
 
+El saldo a favor anterior de IIBB sale de la declaración del mes previo: SIFERE Web, SIFERE, Resumen de DDJJs y
+Pagos. Lo trae el bot de ARCA, junto con los archivos; «Traer solo esto», en Archivos, no baja nada más. Si el mes ya
+figura presentado, avisa cuando el resultado no es el mismo. Los saldos anteriores de IVA se cargan a mano.
+
+## App de escritorio
+
+```powershell
+.\build_app.ps1 -CopiarDatos
+```
+
+Arma `dist\LiquidacionIVA\LiquidacionIVA.exe` y, con Inno Setup 6, el instalador `dist\LiquidacionIVA-Setup.exe` para
+otra PC. La app guarda sus datos aparte, en `Documentos\LiquidacionIVA`. `-CopiarDatos` le pasa los clientes y
+liquidaciones de acá, si todavía no tiene. La otra PC necesita Google Chrome para los bots, y ahí hay que cargar las claves.
+
+### Publicar una versión
+
+1. Subir el número de `VERSION` (por ejemplo, de 1.0.0 a 1.0.1) y correr `.\build_app.ps1`.
+2. En GitHub, crear un release con el tag `v` más ese número (`v1.0.1`) y adjuntar `dist\LiquidacionIVA-Setup.exe`,
+   sin cambiarle el nombre.
+
+Las apps instaladas lo encuentran al abrirse: lo bajan, comprueban que sea el publicado y lo instalan al cerrarse.
+Con «Actualizar ahora», en el encabezado, se instala en el momento. Los datos no se tocan.
+
+Para instalarla por primera vez en una PC:
+
+```powershell
+$f = "$env:TEMP\LiquidacionIVA-Setup.exe"; curl.exe -fL -o $f https://github.com/OscarFlores18/Liquidacion/releases/latest/download/LiquidacionIVA-Setup.exe; if ($?) { Start-Process $f }
+```
+
 ## Dónde queda todo
 
-- Liquidaciones y clientes: `backend/datos/` (fuera de git).
+- Liquidaciones, clientes y copia de los archivos cargados: `backend/datos/` (fuera de git).
 - Claves: Administrador de credenciales de Windows. Nunca van a un archivo ni vuelven a la página.
 
 ## Código
 
 - `backend/app/calculo.py`: todas las cuentas, sin archivos ni red.
 - `backend/app/lectores.py`: reconoce y lee cada archivo.
-- `backend/app/excel.py`: arma el Excel de salida.
+- `backend/app/borrador.py`: el borrador del papel de trabajo, para la pantalla y para Excel.
+- `backend/app/vistas.py`: la vista previa de los archivos.
+- `backend/app/hoja_liq.py`: la hoja «Liq», en las mismas celdas que la planilla del estudio.
+- `backend/app/excel.py`: arma el FO 04-03 completo.
+- `backend/app/comparar.py`: la comparación con un FO 04-03 ya hecho.
+- `backend/app/actualizacion.py`: busca, baja e instala la versión nueva de la app.
 - `backend/app/bots/`: descargas de Xubio, AGIP, ARBA y ARCA. Solo descargan, no presentan ni pagan.
 - `frontend/src/app/`: las tres pantallas.
 

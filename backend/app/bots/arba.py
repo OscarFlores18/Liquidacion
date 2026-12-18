@@ -5,13 +5,13 @@ Es un ZIP con un TXT por tipo: P percepciones, R retenciones, B bancarias y T ta
 
 from __future__ import annotations
 
-from .comun import FalloBot, Pedido, contenido, esperar_red, navegador
+from .comun import FalloBot, Pedido, contenido, esperar_red, ir, navegador
 
 
-def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
-    with navegador() as page:
+def bajar(pedido: Pedido) -> None:
+    with navegador(pedido) as page:
         pedido.paso("Entrando")
-        page.goto("https://web.arba.gov.ar/", timeout=60000)
+        ir(page, pedido, "https://web.arba.gov.ar/")
         page.click("a.jsAutogestionIngreso")
         page.wait_for_selector("input#CUIT", state="visible")
         page.fill("input#CUIT", pedido.usuario)
@@ -55,5 +55,4 @@ def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
         with hoja.expect_download(timeout=60000) as descarga:
             boton.click(force=True)
         nombre, datos = contenido(descarga.value)
-        pedido.paso("Bajado el archivo de deducciones")
-        return [(f"ARBA - {nombre}", datos)]
+        pedido.bajado(f"ARBA - {nombre}", datos, "archivo de deducciones")

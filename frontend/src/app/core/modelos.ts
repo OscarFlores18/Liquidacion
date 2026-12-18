@@ -35,6 +35,7 @@ export interface Clientes {
 
 export interface Resumen {
   id: string;
+  cliente_id: string;
   cliente: string;
   cuit: string;
   periodo: string;
@@ -46,6 +47,8 @@ export interface Resumen {
   iva_a_pagar: number;
   iva_a_favor: number;
   pendientes: number;
+  /** Cuántos archivos obligatorios faltan. */
+  faltan: number;
 }
 
 export interface Jurisdiccion extends JurisdiccionCliente {
@@ -120,7 +123,10 @@ export interface Cruce {
 export interface Control {
   nivel: 'ok' | 'aviso' | 'error';
   titulo: string;
+  /** Qué pasa. */
   detalle: string;
+  /** Cómo se resuelve. */
+  hacer: string;
 }
 
 export interface Resultado {
@@ -145,6 +151,8 @@ export interface Resultado {
   asiento_iva: Asiento;
   cruces: Cruce[];
   controles: Control[];
+  /** Clases de archivo que faltan para cerrar el mes. */
+  faltan: string[];
 }
 
 export interface ArchivoClase {
@@ -162,15 +170,84 @@ export interface Liquidacion extends Manual {
   archivos: ArchivoClase[];
   avisos: { archivo: string; texto: string }[];
   saldos_previos: { iibb: Record<string, number>; saldo_tecnico: number; saldo_libre: number } | null;
+  /** Lo que dicen las declaraciones de IIBB en SIFERE, por jurisdicción: la del mes anterior y la de este mes si ya se presentó. */
+  sifere?: { anterior: Record<string, number>; presentado: Record<string, number>; consultado: string };
   resultado: Resultado;
   /** Archivos de la última carga que no hacían falta. */
   omitidos: string[];
 }
 
+export interface SitioDescarga {
+  clave: string;
+  nombre: string;
+  /** «parcial»: falló algo, pero lo que llegó a bajar quedó cargado. */
+  estado: 'pendiente' | 'procesando' | 'ok' | 'parcial' | 'error' | 'cancelado';
+  detalle: string;
+  problemas: string[];
+  captura: boolean;
+}
+
+/** Una celda del papel: v valor, e estilo, f formato, c y r columnas y filas que ocupa. */
+export interface CeldaPapel {
+  ref?: string;
+  v?: string | number | null;
+  e?: string;
+  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral';
+  /** Lados que llevan borde por estar en el marco de un recuadro: l, r, t, b. */
+  b?: string;
+  c?: number;
+  r?: number;
+  formula?: string;
+}
+
+/** Lo que da distinto contra un FO 04-03 ya hecho. */
+export interface Comparacion {
+  archivo: string;
+  causas: {
+    titulo: string;
+    pagina: number;
+    excel: number;
+    motivo: string;
+    formato: 'importe' | 'coef';
+    /** Es un dato cargado a mano: se puede copiar del Excel. */
+    manual: boolean;
+    solo_pagina: Movimiento[];
+    solo_excel: Movimiento[];
+  }[];
+  resultados: { titulo: string; pagina: number; excel: number; igual: boolean }[];
+  mismas_cuentas: boolean;
+  cuentas_comprobadas: boolean;
+  errores_excel: string[];
+  manual: Pick<Manual, 'jurisdicciones' | 'transporte' | 'iva'> | null;
+  /** La hoja «Liq» de los dos, celda por celda. */
+  hojas: {
+    pagina: HojaPapel;
+    excel: HojaPapel;
+    iguales: number;
+    diferencias: { ref: string; titulo: string; pagina: string | number | null; excel: string | number | null; formato: CeldaPapel['f'] | '' }[];
+  };
+  /** Solo si se armó nada más que con los datos del Excel. */
+  prueba?: { cliente: string; cuit: string; periodo: string; ventas: number; compras: number; movimientos: number; archivo_ok: boolean };
+}
+export interface HojaPapel {
+  nombre: string;
+  anchos: number[];
+  filas: CeldaPapel[][];
+}
+
+export interface VistaArchivo {
+  titulo: string;
+  nombre: string;
+  avisos: string[];
+  /** Las últimas `importes` columnas son números; `otro_mes` son posiciones de filas. */
+  leido: { columnas: string[]; importes: number; filas: (string | number)[][]; totales: number[]; otro_mes: number[] };
+  original: { nombre: string; filas: string[][]; faltan: number }[] | null;
+}
+
 export interface Descarga {
   activa: boolean;
   liquidacion: string | null;
-  sitios: { clave: string; nombre: string; estado: 'pendiente' | 'procesando' | 'ok' | 'error' | 'cancelado'; detalle: string }[];
+  sitios: SitioDescarga[];
   registro: { hora: string; texto: string }[];
 }
 
@@ -181,3 +258,37 @@ export const JURISDICCIONES: readonly (readonly [number, string])[] = [
   [919, 'San Luis'], [920, 'Santa Cruz'], [921, 'Santa Fe'], [922, 'Santiago del Estero'], [923, 'Tierra del Fuego'],
   [924, 'Tucumán'],
 ];
+
+export const nombreJurisdiccion = (codigo: number): string => JURISDICCIONES.find(([c]) => c === codigo)?.[1] ?? '';
+
+/** Un cliente leído de un Excel o un texto, y qué pasaría al guardarlo. */
+export interface ClienteLeido extends DatosCliente {
+  id: string | null;
+  renglon: string;
+  estado: 'nuevo' | 'cambia' | 'igual' | 'error';
+  error: string | null;
+  cambios: string[];
+  avisos: string[];
+  claves: Sistema[];
+}
+export interface ClientesLeidos {
+  clientes: ClienteLeido[];
+  avisos: string[];
+}
+export type OrigenClientes = File | string;
+
+export interface InfoActualizacion {
+  actual: string;
+  ultima: string | null;
+  hay_nueva: boolean;
+  notas: string;
+  pagina: string | null;
+  /** Solo la app instalada se actualiza sola. */
+  puede_instalar: boolean;
+}
+
+export interface EstadoActualizacion {
+  estado: 'inactivo' | 'bajando' | 'lista' | 'instalando' | 'error';
+  porcentaje: number;
+  mensaje: string;
+}

@@ -1,87 +1,116 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Api } from './core/api';
-import { CuitPipe, ImportePipe, PeriodoPipe } from './core/formato';
+import { CuitPipe, FechaPipe, ImportePipe, MesCortoPipe, PeriodoPipe } from './core/formato';
 import { Cliente, Resumen } from './core/modelos';
 import { Avisos, Zona } from './core/ui';
 
 /** Inicio: crear la liquidación de un mes y volver a las ya hechas. */
 @Component({
   selector: 'app-liquidaciones',
-  imports: [CuitPipe, FormsModule, ImportePipe, PeriodoPipe, RouterLink, Zona],
+  imports: [CuitPipe, FechaPipe, FormsModule, ImportePipe, MesCortoPipe, PeriodoPipe, RouterLink, Zona],
   template: `
-    <div>
-      <h2 class="mf-titulo-pantalla">Liquidaciones</h2>
-      <p class="mf-sub">Elegí el cliente y el mes, o soltá un papel de trabajo FO 04-03 que ya tengas.</p>
-    </div>
-
-    <div class="lq-inicio">
-      <section class="mf-panel mf-panel-acento" aria-labelledby="t-nueva">
-        <div class="mf-panel-titulo"><h2 id="t-nueva">Nueva liquidación</h2></div>
-        <form class="lq-nueva" (ngSubmit)="crear()">
-          <label class="mf-campo">
-            <span>Cliente</span>
-            <select class="mf-select" name="cliente" [(ngModel)]="clienteId" [disabled]="!clientes().length">
-              <option value="">{{ clientes().length ? 'Elegí un cliente' : 'Todavía no hay clientes' }}</option>
-              @for (c of clientes(); track c.id) {
-                <option [value]="c.id">{{ c.nombre }}</option>
-              }
-            </select>
-          </label>
-          <label class="mf-campo">
-            <span>Mes a liquidar</span>
-            <input class="mf-input" type="month" name="periodo" [(ngModel)]="periodo" />
-          </label>
-          <button type="submit" class="mf-btn" [disabled]="!clienteId || !periodo || ocupada()">Crear</button>
-        </form>
-        @if (!clientes().length && cargadas()) {
-          <p class="mf-ayuda mt-3">Cargá el primero en <a class="lq-link" routerLink="/clientes">Clientes</a>, o soltá un FO 04-03 y se crea solo.</p>
-        }
-      </section>
-
-      <app-zona titulo="Soltá el FO 04-03 en Excel" ayuda="Toma ventas, compras, percepciones, coeficientes y saldos" tipos=".xlsx"
-        [ocupada]="ocupada()" (archivos)="importar($event[0])" />
-    </div>
-
-    <section class="mf-panel" aria-labelledby="t-hechas">
-      <div class="mf-panel-titulo"><h2 id="t-hechas">Hechas hasta ahora</h2></div>
-      @if (lista().length) {
-        <div class="mf-scroll">
-          <table class="mf-tabla">
-            <thead>
-              <tr>
-                <th>Mes</th><th>Cliente</th><th class="num">Base imponible</th><th class="num">IIBB a pagar</th>
-                <th class="num">IIBB a favor</th><th class="num">IVA a pagar</th><th>Controles</th><th><span class="sr-only">Acciones</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (l of lista(); track l.id) {
-                <tr class="mf-fila" (click)="abrir(l.id)">
-                  <td><a class="lq-link inline-block first-letter:uppercase" [routerLink]="['/liquidaciones', l.id]" (click)="$event.stopPropagation()">{{ l.periodo | periodo }}</a></td>
-                  <td>{{ l.cliente }} <span class="mf-tenue">· {{ l.cuit | cuit }}</span></td>
-                  <td class="num">{{ l.base | importe }}</td>
-                  <td class="num">{{ l.iibb_a_pagar | importe }}</td>
-                  <td class="num">{{ l.iibb_a_favor | importe }}</td>
-                  <td class="num"><strong>{{ l.iva_a_pagar | importe }}</strong></td>
-                  <td>
-                    @if (l.pendientes) {
-                      <span class="mf-badge mf-badge-aviso">{{ l.pendientes }} para revisar</span>
-                    } @else {
-                      <span class="mf-badge mf-badge-ok">Todo bien</span>
-                    }
-                  </td>
-                  <td class="num">
-                    <button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="$event.stopPropagation(); borrar(l)"
-                      [attr.aria-label]="'Borrar ' + (l.periodo | periodo) + ' de ' + l.cliente" title="Borrar">✕</button>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
+    <section class="nl" aria-labelledby="t-nueva">
+      <form class="nl-form" (ngSubmit)="crear()">
+        <div>
+          <h2 id="t-nueva" class="nl-titulo">Nueva liquidación</h2>
+          <p>Elegí el cliente y el mes. Después te pide los archivos.</p>
         </div>
-      } @else {
-        <p class="mf-vacio">{{ cargadas() ? 'Todavía no hay liquidaciones.' : 'Cargando…' }}</p>
+
+        <fieldset class="nl-grupo">
+          <legend>Cliente</legend>
+          @if (clientes().length > 6) {
+            <select class="mf-select" name="cliente" aria-label="Cliente" [ngModel]="clienteId()" (ngModelChange)="clienteId.set($event)">
+              <option value="">Elegí un cliente</option>
+              @for (c of clientes(); track c.id) { <option [value]="c.id">{{ c.nombre }}</option> }
+            </select>
+          } @else if (clientes().length) {
+            <div class="nl-clientes">
+              @for (c of clientes(); track c.id) {
+                <label class="nl-cliente" [class.nl-elegido]="clienteId() === c.id">
+                  <input type="radio" class="sr-only" name="cliente" [value]="c.id" [checked]="clienteId() === c.id" (change)="clienteId.set(c.id)" />
+                  <span class="nl-inicial" aria-hidden="true">{{ c.nombre.charAt(0) }}</span>
+                  <span class="nl-cliente-texto"><strong>{{ c.nombre }}</strong><small>{{ c.cuit | cuit }}</small></span>
+                </label>
+              }
+            </div>
+          } @else if (cargadas()) {
+            <p class="nl-vacio">Todavía no hay clientes. Cargá el primero en <a class="lq-link" routerLink="/clientes">Clientes</a>, o soltá un FO 04-03 y se crea solo.</p>
+          }
+        </fieldset>
+
+        <fieldset class="nl-grupo">
+          <legend>Mes a liquidar</legend>
+          <div class="nl-meses">
+            @for (m of meses; track m) {
+              <label class="nl-mes" [class.nl-elegido]="periodo() === m">
+                <input type="radio" class="sr-only" name="mes" [value]="m" [checked]="periodo() === m" (change)="periodo.set(m)" />
+                {{ m | periodo }}
+              </label>
+            }
+            <label class="nl-otro"><span>Otro:</span><input class="mf-input" type="month" name="periodo" [ngModel]="periodo()" (ngModelChange)="periodo.set($event)" /></label>
+          </div>
+        </fieldset>
+
+        <div class="nl-pie">
+          @if (existente(); as e) {
+            <button type="button" class="mf-btn" (click)="abrir(e.id)">Abrir {{ e.periodo | periodo }} →</button>
+            <span>Ese mes ya está empezado para este cliente.</span>
+          } @else {
+            <button type="submit" class="mf-btn" [disabled]="!clienteId() || !periodo() || ocupada()">Crear liquidación →</button>
+            @if (!clienteId() && clientes().length) { <span>Falta elegir el cliente.</span> }
+            @else if (periodo() && !cerrado()) { <span class="nl-ojo">Ojo: {{ periodo() | periodo }} todavía no terminó.</span> }
+          }
+        </div>
+      </form>
+
+      <div class="nl-fo">
+        <h3>¿Ya tenés la planilla hecha?</h3>
+        <p>Soltala y se cargan solos el cliente, las ventas, las compras, las percepciones y los saldos.</p>
+        <app-zona titulo="Soltá el FO 04-03" ayuda="Un Excel con la hoja «Liq»" tipos=".xlsx" [ocupada]="ocupada()" (archivos)="importar($event[0])" />
+        <p>¿Solo querés ver cómo queda? <a class="lq-link" routerLink="/probar">Probalo sin guardar nada</a>.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="t-hechas" class="lq-columna">
+      <div class="lt-cab">
+        <h2 id="t-hechas">Tus liquidaciones @if (lista().length) { <span class="lt-cuantas">{{ lista().length }}</span> }</h2>
+        @if (lista().length > 5) {
+          <input class="mf-input lt-buscar" type="search" placeholder="Buscar por cliente, CUIT o mes" aria-label="Buscar liquidaciones" [value]="busca()" (input)="busca.set($any($event.target).value)" />
+        }
+      </div>
+      @for (l of visibles(); track l.id) {
+        <article class="lt" [class.lt-falta]="l.faltan" [class.lt-revisar]="!l.faltan && l.pendientes" (click)="abrir(l.id)">
+          <div class="lt-mes" aria-hidden="true"><strong>{{ l.periodo | mesCorto }}</strong><span>{{ l.periodo.slice(0, 4) }}</span></div>
+          <div class="lt-quien">
+            <h3><a [routerLink]="['/liquidaciones', l.id]" (click)="$event.stopPropagation()">{{ l.cliente }}<span class="sr-only">, {{ l.periodo | periodo }}</span></a></h3>
+            <p>{{ l.cuit | cuit }}@if (l.vencimiento) { · vence el {{ l.vencimiento | fecha }} }</p>
+            @if (l.faltan) {
+              <span class="mf-badge mf-badge-error">{{ l.faltan === 1 ? 'Falta 1 archivo' : 'Faltan ' + l.faltan + ' archivos' }}</span>
+            } @else if (l.pendientes) {
+              <span class="mf-badge mf-badge-aviso">{{ l.pendientes }} para revisar</span>
+            } @else {
+              <span class="mf-badge mf-badge-ok">Todo bien</span>
+            }
+          </div>
+          @if (l.faltan) {
+            <p class="lt-espera">Los importes aparecen cuando estén todos los archivos.</p>
+          } @else {
+            <dl class="lt-montos">
+              <div><dt>Base imponible</dt><dd>{{ l.base | importe }}</dd></div>
+              <div><dt>{{ l.iibb_a_pagar ? 'IIBB a pagar' : 'IIBB a favor' }}</dt><dd [class.lq-favor]="!l.iibb_a_pagar">{{ l.iibb_a_pagar || l.iibb_a_favor | importe }}</dd></div>
+              <div><dt>{{ l.iva_a_pagar || !l.iva_a_favor ? 'IVA a pagar' : 'IVA a favor' }}</dt><dd [class.lq-favor]="!l.iva_a_pagar && l.iva_a_favor">{{ l.iva_a_pagar || l.iva_a_favor | importe }}</dd></div>
+            </dl>
+          }
+          <div class="lt-acciones">
+            <span class="lt-abrir" aria-hidden="true">{{ l.faltan ? 'Seguir' : 'Abrir' }} →</span>
+            <button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="$event.stopPropagation(); borrar(l)"
+              [attr.aria-label]="'Borrar ' + (l.periodo | periodo) + ' de ' + l.cliente" title="Borrar">✕</button>
+          </div>
+        </article>
+      } @empty {
+        <p class="mf-panel mf-vacio">{{ !cargadas() ? 'Cargando…' : lista().length ? 'Ninguna coincide con la búsqueda.' : 'Todavía no hay liquidaciones. Creá la primera acá arriba.' }}</p>
       }
     </section>
   `,
@@ -94,8 +123,17 @@ export class Liquidaciones {
   protected readonly clientes = signal<Cliente[]>([]);
   protected readonly cargadas = signal(false);
   protected readonly ocupada = signal(false);
-  protected clienteId = '';
-  protected periodo = mesPasado();
+  protected readonly meses = [mesAnterior(1), mesAnterior(2), mesAnterior(3)];
+  protected readonly clienteId = signal('');
+  protected readonly periodo = signal(this.meses[0]);
+  protected readonly cerrado = computed(() => this.periodo() <= this.meses[0]);
+  protected readonly existente = computed(() => this.lista().find((l) => l.cliente_id === this.clienteId() && l.periodo === this.periodo()));
+  protected readonly busca = signal('');
+  protected readonly visibles = computed(() => {
+    const t = simple(this.busca());
+    const mes = new PeriodoPipe();
+    return this.lista().filter((l) => !t || simple(`${l.cliente} ${l.cuit} ${mes.transform(l.periodo)}`).includes(t));
+  });
 
   constructor() {
     void this.traer();
@@ -106,7 +144,7 @@ export class Liquidaciones {
   }
 
   protected crear(): Promise<void> {
-    return this.hacer(async () => this.abrir((await this.api.crear(this.clienteId, this.periodo)).id));
+    return this.hacer(async () => this.abrir((await this.api.crear(this.clienteId(), this.periodo())).id));
   }
 
   protected importar(archivo: File): Promise<void> {
@@ -131,6 +169,7 @@ export class Liquidaciones {
       const [lista, { clientes }] = await Promise.all([this.api.liquidaciones(), this.api.clientes()]);
       this.lista.set(lista);
       this.clientes.set(clientes);
+      if (clientes.length === 1) this.clienteId.set(clientes[0].id);
       this.cargadas.set(true);
     } catch (e) {
       this.avisos.error(e);
@@ -150,9 +189,11 @@ export class Liquidaciones {
   }
 }
 
-/** Se liquida el mes que ya cerró. */
-function mesPasado(): string {
+/** «2026-10», tantos meses para atrás. Se liquida el mes que ya cerró. */
+function mesAnterior(cuantos: number): string {
   const hoy = new Date();
-  const d = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
+  const d = new Date(hoy.getFullYear(), hoy.getMonth() - cuantos, 1);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
+
+const simple = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();

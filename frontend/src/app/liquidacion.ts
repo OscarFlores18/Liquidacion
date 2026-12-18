@@ -1,16 +1,36 @@
-import { Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, effect, inject, input, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { Api } from './core/api';
-import { CuitPipe, FechaPipe, ImportePipe, PeriodoPipe } from './core/formato';
+import { CuitPipe, FechaPipe, ImportePipe, PeriodoPipe, escribirNumero } from './core/formato';
 import { Asiento, Descarga, JURISDICCIONES, Jurisdiccion, Liquidacion, Manual } from './core/modelos';
-import { Avisos, CampoImporte, Zona } from './core/ui';
+import { Avisos, CampoImporte, Zona, guardarComo } from './core/ui';
+import { Avance } from './avance';
+import { Comparador } from './comparador';
+import { Papel } from './papel';
+import { Visor } from './visor';
 
-type Pestana = 'iibb' | 'iva' | 'asientos' | 'controles' | 'archivos';
+type Paso = 'archivos' | 'revision' | 'calculo' | 'excel';
 
-/** Una liquidación: se cargan archivos y saldos, y todo se recalcula en el momento. */
+/** De dónde sale cada archivo. La clave es también la del bot que lo puede bajar. */
+const FUENTES = [
+  { clave: 'xubio', nombre: 'Xubio', clases: ['ventas', 'compras', 'xubio_retper'] },
+  { clave: 'arca', nombre: 'ARCA y SIFERE', clases: ['arca', 'arca_sire', 'sircreb', 'sirtac'] },
+  { clave: 'agip', nombre: 'AGIP', clases: ['agip_per', 'agip_ret'] },
+  { clave: 'arba', nombre: 'ARBA', clases: ['arba_per', 'arba_ret', 'arba_banc', 'arba_tarj'] },
+];
+
+/** Cómo conseguir cada cosa sin el bot. */
+const A_MANO: Record<string, string> = {
+  xubio: 'En Xubio, elegí la empresa y entrá a Impuestos: Libro IVA Ventas, Libro IVA Compras, y Retenciones y Percepciones. Poné las fechas del mes y exportá cada uno a Excel.',
+  agip: 'En AGIP, entrá con Clave Ciudad, elegí el CUIT del cliente y abrí «Gestion-AR Agtes. de Recaudacion». Poné el mes, buscá y descargá el Excel de Retenciones y el de Percepciones.',
+  arba: 'En ARBA, entrá a Ingresos Brutos → Deducciones informadas por los Agentes de Recaudación → Deducciones → Descarga para Importar. Poné año y mes y bajá el ZIP.',
+  arca: 'En ARCA, abrí «Mis Retenciones», elegí el CUIT del cliente y consultá el impuesto 767 y el 216 con las fechas del mes; exportá a Excel. SIRCREB y SIRTAC están en «Sifere Web - Consultas», en Deducciones; el saldo a favor del mes anterior, en SIFERE, Resumen de DDJJs y Pagos.',
+};
+
+/** Una liquidación, en orden: los archivos, la revisión, el cálculo y el Excel. Sin los archivos no se sigue. */
 @Component({
   selector: 'app-liquidacion',
-  imports: [CampoImporte, CuitPipe, FechaPipe, ImportePipe, PeriodoPipe, RouterLink, Zona],
+  imports: [Avance, CampoImporte, Comparador, CuitPipe, FechaPipe, ImportePipe, Papel, PeriodoPipe, RouterLink, Visor, Zona],
   templateUrl: './liquidacion.html',
 })
 export class PantallaLiquidacion {
@@ -20,39 +40,89 @@ export class PantallaLiquidacion {
   private readonly avisos = inject(Avisos);
   protected readonly liq = signal<Liquidacion | null>(null);
   protected readonly falta = signal('');
-  protected readonly pestana = signal<Pestana>('iibb');
+  protected readonly paso = signal<Paso>('archivos');
+  protected readonly parte = signal<'iibb' | 'iva' | 'asientos'>('iibb');
+  protected readonly partes = [['iibb', 'Ingresos Brutos'], ['iva', 'IVA'], ['asientos', 'Asientos']] as const;
   protected readonly ocupada = signal(false);
   protected readonly guardando = signal(false);
   protected readonly descarga = signal<Descarga | null>(null);
-  protected readonly sitios = signal<string[]>(['xubio', 'agip', 'arba', 'arca']);
-  protected readonly opcionesSitios = [['xubio', 'Xubio'], ['agip', 'AGIP'], ['arba', 'ARBA'], ['arca', 'ARCA']];
+
+  /** En el último paso: la hoja sola, o al lado de la del estudio. */
+  protected readonly comparando = signal(false);
+
+  protected readonly aMano = A_MANO;
+  /** Clase del archivo que se está mirando. */
+  protected readonly mirando = signal('');
+  protected readonly pantalla = signal<{ nombre: string; url: string } | null>(null);
+  private readonly dialogoPantalla = viewChild<ElementRef<HTMLDialogElement>>('foto');
 
   protected readonly r = computed(() => this.liq()?.resultado);
   protected readonly cargados = computed(() => this.liq()?.archivos.filter((a) => a.cargado).length ?? 0);
+  /** Los archivos que faltan para que el resultado sea definitivo. */
+  protected readonly faltan = computed(() => {
+    const clases = this.r()?.faltan ?? [];
+    return this.liq()?.archivos.filter((a) => clases.includes(a.clase)) ?? [];
+  });
+  protected readonly fuentes = computed(() => {
+    const d = this.descargaPropia();
+    return FUENTES.map((f) => {
+      const bot = d?.sitios.find((s) => s.clave === f.clave);
+      const propio = d?.registro.filter((x) => bot && x.texto.startsWith(bot.nombre + ': ')).at(-1)?.texto.split(': ').slice(1).join(': ');
+      return { ...f, bot, avance: propio ?? 'Abriendo Chrome…', archivos: this.liq()!.archivos.filter((a) => f.clases.includes(a.clase)) };
+    });
+  });
+  /** A qué sitios mandar los bots: solo donde falta algo; si está todo, a todos. */
+  protected readonly paraBajar = computed(() => {
+    const faltan = this.faltan().map((a) => a.clase);
+    const con = FUENTES.filter((f) => f.clases.some((c) => faltan.includes(c)));
+    const sitios = con.map((f) => f.clave);
+    // El bot de ARCA ya pasa por SIFERE: solo se manda aparte si no hace falta nada más de ahí.
+    if (!this.liq()?.sifere && !sitios.includes('arca')) sitios.push('sifere');
+    return sitios.length ? sitios : FUENTES.map((f) => f.clave);
+  });
   protected readonly pendientes = computed(() => this.r()?.controles.filter((c) => c.nivel !== 'ok') ?? []);
+  /** La consulta de los saldos en SIFERE, si se pidió sola. */
+  protected readonly consulta = computed(() => this.descargaPropia()?.sitios.find((s) => s.clave === 'sifere'));
+  protected readonly saldosSifere = computed(() => {
+    const saldos = Object.entries(this.liq()?.sifere?.anterior ?? {});
+    return saldos.map(([c, v]) => `${this.nombreJurisdiccion(Number(c))} ${escribirNumero(v)}`).join(' · ') || 'No figura la declaración del mes anterior';
+  });
+  protected readonly hayErrores = computed(() => this.pendientes().some((c) => c.nivel === 'error'));
+  protected readonly bien = computed(() => this.r()?.controles.filter((c) => c.nivel === 'ok') ?? []);
   protected readonly disponibles = computed(() => JURISDICCIONES.filter(([c]) => !this.liq()?.jurisdicciones.some((j) => j.codigo === c)));
   protected readonly descargaPropia = computed(() => (this.descarga()?.liquidacion === this.id() ? this.descarga() : null));
   protected readonly asientos = computed<[string, Asiento][]>(() => {
     const r = this.r();
     return r ? [['Devengamiento de IIBB', r.asiento_iibb], ['Devengamiento de IVA', r.asiento_iva]] : [];
   });
-  protected readonly pestanas = computed<{ id: Pestana; nombre: string; num?: string; clase?: string }[]>(() => [
-    { id: 'iibb', nombre: 'Ingresos Brutos' },
-    { id: 'iva', nombre: 'IVA' },
-    { id: 'asientos', nombre: 'Asientos' },
-    {
-      id: 'controles', nombre: 'Controles', num: String(this.pendientes().length || '✓'),
-      clase: this.pendientes().some((c) => c.nivel === 'error') ? 'ej-pestana-num-grave' : this.pendientes().length ? '' : 'ej-pestana-num-ok',
-    },
-    { id: 'archivos', nombre: 'Archivos', num: `${this.cargados()}/${this.liq()?.archivos.length ?? 0}`, clase: 'ej-pestana-num-tenue' },
-  ]);
+  protected readonly pasos = computed(() => {
+    const n = this.faltan().length, revisar = this.pendientes().length;
+    return [
+      { id: 'archivos' as Paso, nombre: 'Archivos', ayuda: n ? (n === 1 ? 'Falta 1' : `Faltan ${n}`) : 'Están todos', hecho: !n, cerrado: false },
+      { id: 'revision' as Paso, nombre: 'Revisión', ayuda: n ? 'Controles' : revisar ? `${revisar} para mirar` : 'Todo bien', hecho: !n && !revisar, cerrado: !!n },
+      { id: 'calculo' as Paso, nombre: 'Cálculo', ayuda: 'IIBB, IVA y asientos', hecho: false, cerrado: !!n },
+      { id: 'excel' as Paso, nombre: 'Excel', ayuda: 'Vista previa y descarga', hecho: false, cerrado: !!n },
+    ];
+  });
+  private readonly indice = computed(() => this.pasos().findIndex((p) => p.id === this.paso()));
+  protected readonly siguiente = computed(() => this.pasos()[this.indice() + 1]);
 
   private pedido = 0;
   private reloj: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
     effect(() => void this.abrir(this.id()));
+    effect(() => {
+      const d = this.dialogoPantalla()?.nativeElement;
+      if (d && !d.open) d.showModal();
+    });
     inject(DestroyRef).onDestroy(() => clearTimeout(this.reloj));
+  }
+
+  protected ir(paso: Paso): void {
+    this.paso.set(paso);
+    this.comparando.set(false);
+    window.scrollTo({ top: 0 });
   }
 
   // --- Lo que carga la persona
@@ -80,6 +150,10 @@ export class PantallaLiquidacion {
 
   protected cambiarTransporte(parte: Partial<Manual['transporte']>): void {
     this.cambiar({ transporte: { ...this.liq()!.transporte, ...parte } });
+  }
+
+  protected nombreJurisdiccion(codigo: number): string {
+    return JURISDICCIONES.find(([c]) => c === codigo)?.[1] ?? String(codigo);
   }
 
   protected jurisdiccion(codigo: number): Jurisdiccion {
@@ -117,6 +191,12 @@ export class PantallaLiquidacion {
     });
   }
 
+  protected elegir(campo: HTMLInputElement): void {
+    const archivos = [...(campo.files ?? [])];
+    campo.value = '';
+    if (archivos.length) void this.cargar(archivos);
+  }
+
   protected quitar(clase: string): Promise<void> {
     return this.hacer(async () => this.liq.set(await this.api.quitar(this.id(), clase)));
   }
@@ -125,33 +205,36 @@ export class PantallaLiquidacion {
     return this.hacer(async () => this.liq.set(await this.api.sinMovimientos(this.id(), clase)));
   }
 
-  protected bajarExcel(): Promise<void> {
+  protected bajarExcel(cual: 'borrador' | 'completo'): Promise<void> {
     return this.hacer(async () => {
       const l = this.liq()!;
-      const url = URL.createObjectURL(await this.api.excel(l.id));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `FO 04-03 Papel de Trabajo IIBB-IVA ${l.cliente.replace(/[\\/:*?"<>|]/g, '')} ${l.periodo.slice(5)}-${l.periodo.slice(0, 4)}.xlsx`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const de = `${l.cliente} ${l.periodo.slice(5)}-${l.periodo.slice(0, 4)}.xlsx`;
+      if (cual === 'borrador') guardarComo(await this.api.borradorExcel(l.id), `Borrador del papel de trabajo IVA - IIBB ${de}`);
+      else guardarComo(await this.api.excel(l.id), `FO 04-03 Papel de Trabajo IIBB-IVA ${de}`);
     });
   }
 
   // --- Bots
 
-  protected alternarSitio(sitio: string): void {
-    this.sitios.update((s) => (s.includes(sitio) ? s.filter((x) => x !== sitio) : [...s, sitio]));
-  }
-
-  protected descargar(): Promise<void> {
+  protected descargar(sitios: string[]): Promise<void> {
     return this.hacer(async () => {
-      this.descarga.set(await this.api.descargar(this.id(), this.sitios()));
+      this.descarga.set(await this.api.descargar(this.id(), sitios));
       this.seguirDescarga();
     });
   }
 
   protected cancelarDescarga(): Promise<void> {
     return this.hacer(async () => this.descarga.set(await this.api.cancelarDescarga()));
+  }
+
+  /** La pantalla del sitio en el momento en que frenó el bot. */
+  protected verPantalla(sitio: string, nombre: string): Promise<void> {
+    return this.hacer(async () => this.pantalla.set({ nombre, url: URL.createObjectURL(await this.api.captura(sitio)) }));
+  }
+
+  protected cerrarPantalla(): void {
+    URL.revokeObjectURL(this.pantalla()!.url);
+    this.pantalla.set(null);
   }
 
   private seguirDescarga(): void {
@@ -162,8 +245,8 @@ export class PantallaLiquidacion {
         this.descarga.set(d);
         if (d.activa) return this.seguirDescarga();
         await this.traer();
-        const mal = d.sitios.filter((s) => s.estado === 'error').length;
-        if (mal) this.avisos.error(`Terminó la descarga, pero ${mal} sitio(s) fallaron.`);
+        const mal = d.sitios.filter((s) => s.estado === 'error' || s.estado === 'parcial').map((s) => s.nombre);
+        if (mal.length) this.avisos.error(`Terminó la descarga, con problemas en ${mal.join(', ')}. Está explicado en Archivos.`);
         else this.avisos.listo('Terminó la descarga');
       } catch (e) {
         this.avisos.error(e);
@@ -179,10 +262,10 @@ export class PantallaLiquidacion {
     try {
       const l = await this.api.liquidacion(id);
       this.liq.set(l);
-      // Sin ventas no hay nada para mirar: se arranca por cargar los archivos.
-      this.pestana.set(l.resultado.ventas.cantidad ? 'iibb' : 'archivos');
+      this.paso.set(l.resultado.faltan.length ? 'archivos' : this.pendientes().length ? 'revision' : 'excel');
       this.descarga.set(await this.api.descarga());
       if (this.descarga()?.activa) this.seguirDescarga();
+      if (this.descargaPropia()?.activa) this.paso.set('archivos');
     } catch (e) {
       this.falta.set((e as Error).message);
     }

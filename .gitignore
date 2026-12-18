@@ -4,6 +4,8 @@ __pycache__/
 node_modules/
 .angular/
 dist/
+build/
+*.spec
 # Datos fiscales y claves: nunca a git
 backend/datos/
 config*.json

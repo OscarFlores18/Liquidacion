@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, DatosCliente, Descarga, Liquidacion, Manual, Resumen, Sistema } from './modelos';
+import { Cliente, Clientes, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Resumen, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
@@ -22,11 +22,24 @@ export class Api {
     this.pedir(this.http.delete<Liquidacion>(`/api/liquidaciones/${id}/archivos/${clase}`));
   sinMovimientos = (id: string, clase: string) =>
     this.pedir(this.http.put<Liquidacion>(`/api/liquidaciones/${id}/archivos/${clase}/vacio`, {}));
+  vista = (id: string, clase: string) => this.pedir(this.http.get<VistaArchivo>(`/api/liquidaciones/${id}/archivos/${clase}/vista`));
+  original = (id: string, clase: string) =>
+    this.pedir(this.http.get(`/api/liquidaciones/${id}/archivos/${clase}/original`, { responseType: 'blob' }));
+  /** La hoja «Liq» del FO 04-03, con las fórmulas resueltas. */
+  hojaLiq = (id: string) => this.pedir(this.http.get<HojaPapel[]>(`/api/liquidaciones/${id}/liq`));
+  comparar = (id: string, archivo: File) =>
+    this.pedir(this.http.post<Comparacion>(`/api/liquidaciones/${id}/comparar`, formulario('archivo', [archivo])));
+  /** Arma la «Liq» solo con los datos de un FO 04-03, sin guardar nada. */
+  probar = (archivo: File) => this.pedir(this.http.post<Comparacion>('/api/prueba', formulario('archivo', [archivo])));
+  probarExcel = (archivo: File) => this.pedir(this.http.post('/api/prueba/excel', formulario('archivo', [archivo]), { responseType: 'blob' }));
+  borrador = (id: string) => this.pedir(this.http.get<HojaPapel[]>(`/api/liquidaciones/${id}/borrador`));
+  borradorExcel = (id: string) => this.pedir(this.http.get(`/api/liquidaciones/${id}/borrador/excel`, { responseType: 'blob' }));
   excel = (id: string) => this.pedir(this.http.get(`/api/liquidaciones/${id}/excel`, { responseType: 'blob' }));
 
   descargar = (id: string, sitios: string[]) =>
     this.pedir(this.http.post<Descarga>(`/api/liquidaciones/${id}/descargar`, { sitios }));
   descarga = () => this.pedir(this.http.get<Descarga>('/api/descarga'));
+  captura = (sitio: string) => this.pedir(this.http.get(`/api/descarga/captura/${sitio}`, { responseType: 'blob' }));
   cancelarDescarga = () => this.pedir(this.http.post<Descarga>('/api/descarga/cancelar', {}));
 
   clientes = () => this.pedir(this.http.get<Clientes>('/api/clientes'));
@@ -36,10 +49,19 @@ export class Api {
   guardarClave = (id: string, sistema: Sistema, usuario: string, clave: string) =>
     this.pedir(this.http.put<void>(`/api/clientes/${id}/claves/${sistema}`, { usuario, clave }));
   guardarXubio = (usuario: string, clave: string) => this.pedir(this.http.put<void>('/api/xubio', { usuario, clave }));
-  importarClientes = (archivo: File) =>
-    this.pedir(
-      this.http.post<{ nuevos: number; total: number; omitidos: string[] }>('/api/clientes/importar', formulario('archivo', [archivo])),
-    );
+  /** Sin `guardar`, solo dice qué leyó y qué cambiaría. */
+  importarClientes = (origen: OrigenClientes, guardar: boolean) => {
+    const datos = typeof origen === 'string' ? new FormData() : formulario('archivo', [origen]);
+    if (typeof origen === 'string') datos.append('texto', origen);
+    datos.append('guardar', String(guardar));
+    return this.pedir(this.http.post<ClientesLeidos>('/api/clientes/importar', datos));
+  };
+  /** En la app instalada, además, empieza a bajar la versión nueva. */
+  actualizacion = () => this.pedir(this.http.get<InfoActualizacion>('/api/actualizacion'));
+  estadoActualizacion = () => this.pedir(this.http.get<EstadoActualizacion>('/api/actualizacion/estado'));
+  bajarActualizacion = () => this.pedir(this.http.post<EstadoActualizacion>('/api/actualizacion/bajar', {}));
+  instalarActualizacion = () => this.pedir(this.http.post<EstadoActualizacion>('/api/actualizacion/instalar', {}));
+  modeloClientes = () => this.pedir(this.http.get('/api/clientes/modelo', { responseType: 'blob' }));
 
   /** Los errores salen como Error con un texto para mostrar. */
   private async pedir<T>(pedido: Observable<T>): Promise<T> {

@@ -8,11 +8,11 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from app import calculo, descargas
+from app import almacen, borrador, calculo, descargas, excel
 from app.bots.xubio import parecido
 from app.lectores import ArchivoInvalido, Lectura, NoHaceFalta, _leer_sircreb, _leer_sirtac_pdf, fecha, leer, numero
 from app.main import app
-from conftest import fila_libro, libro_iva, papel
+from conftest import a_bytes, fila_libro, libro_iva, papel
 
 api = TestClient(app)
 
@@ -142,7 +142,7 @@ def test_arba_de_ancho_fijo():
                    "0290230-50000001-525/09/20260000100000000000000000009CA000000000050,00\r\n")
         z.writestr("30712345671CB9202620261216.txt", "0490230-50000003-12026/091111111111111111111111CCP000000002500,75\r\n")
     lectura = leer("ARBA - RP-30712345671-202609C.zip", salida.getvalue())
-    assert lectura.clases == {"arba_per", "arba_banc"}
+    assert lectura.clases == {"arba_per", "arba_ret", "arba_banc", "arba_tarj"}  # lo que no trae es porque no hubo
     assert [m["importe"] for m in lectura.movimientos] == [1500.25, -100.25, 50, 2500.75]
     primero, banco = lectura.movimientos[0], lectura.movimientos[-1]
     assert (primero["cuit"], primero["fecha"], primero["numero"]) == ("30500000015", "2026-09-23", "00001-00000007")
@@ -300,7 +300,7 @@ def test_excel_de_salida():
     wb = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{id_}/excel").content))
     assert wb.sheetnames == ["Liq 102026", "Ventas 102026", "Compras 102026", "Ret y Per", "Controles"]
     h = wb["Liq 102026"]
-    assert h["B14"].value == 0.6 and h["O14"].value == 500 and h["C14"].value.startswith("=ROUND($B$8*B14")
+    assert h["B14"].value == 0.6 and h["O14"].value == 500 and h["C14"].value.startswith("=ROUND(B8*B14")
 
 
 def test_datos_invalidos_y_origen_ajeno():
@@ -310,15 +310,83 @@ def test_datos_invalidos_y_origen_ajeno():
     assert api.get("/api/liquidaciones", headers={"Origin": "https://otra.com"}).status_code == 403
 
 
+def traer(texto="", guardar=False, archivo=None):
+    r = api.post("/api/clientes/importar", data={"texto": texto, "guardar": str(guardar).lower()},
+                 files={"archivo": archivo} if archivo else None)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def coeficientes(c):
+    return {j["codigo"]: (j["coeficiente"], j["alicuota"]) for j in c["jurisdicciones"]}
+
+
 def test_importar_config_y_no_devolver_claves(aislado):
     config = {"clientes": {"PRUEBA SRL": {"agip": {"cuit_login": "20123456786", "clave": "secreta-1", "cuit_representado": "30712345671"},
                                           "arba": {"cuit": "30712345671", "clave": "secreta-2"}}, "ROTO": {}}}
-    r = api.post("/api/clientes/importar", files={"archivo": ("config.json", json.dumps(config))}).json()
-    assert r == {"nuevos": 1, "total": 2, "omitidos": ["ROTO"]}
+    r = traer(archivo=("config.json", json.dumps(config)), guardar=True)
+    assert [(c["nombre"], c["estado"], c["error"]) for c in r["clientes"]] == [("PRUEBA SRL", "nuevo", None), ("ROTO", "error", "Falta el CUIT.")]
     texto = api.get("/api/clientes").text
-    assert "secreta" not in texto and "secreta-1" in aislado.values()
+    assert "secreta" not in texto + json.dumps(r) and "secreta-1" in aislado.values()
     claves = json.loads(texto)["clientes"][0]["claves"]
     assert claves["agip"]["cargada"] and claves["arba"]["cargada"] and not claves["arca"]["cargada"]
+
+
+def test_clientes_desde_el_excel_modelo(aislado):
+    wb = openpyxl.load_workbook(io.BytesIO(api.get("/api/clientes/modelo").content))
+    h = wb["Clientes"]
+    titulos = [c.value for c in h[1]]
+    datos = {"Nombre": "UNO SRL", "CUIT": 30712345671, "Categoría": "Monotributista", "CABA coeficiente": 0.6, "CABA alícuota %": 3,
+             "Buenos Aires coeficiente": 0.4, "Buenos Aires alícuota %": 0.015, "AGIP usuario": "20-12345678-6", "AGIP clave": "secreta", "ARBA clave": "otra"}
+    for titulo, valor in datos.items():
+        h.cell(2, titulos.index(titulo) + 1).value = valor
+    h.cell(2, titulos.index("Buenos Aires alícuota %") + 1).number_format = "0.00%"
+    archivo = ("clientes.xlsx", a_bytes(wb))
+    c = traer(archivo=archivo)["clientes"][0]
+    assert (c["cuit"], c["categoria"], c["estado"], c["claves"]) == ("30712345671", "mono", "nuevo", ["agip"])
+    assert coeficientes(c) == {901: (0.6, 3), 902: (0.4, 1.5)}
+    assert c["avisos"] == ["La clave de ARBA no se guarda: falta el usuario."]
+    assert api.get("/api/clientes").json()["clientes"] == [] and not aislado  # Mirar no guarda nada.
+    traer(archivo=archivo, guardar=True)
+    assert "secreta" in aislado.values()
+    # El modelo que se baja después trae lo cargado: subirlo igual no cambia nada.
+    assert [c["estado"] for c in traer(archivo=("m.xlsx", api.get("/api/clientes/modelo").content))["clientes"]] == ["igual"]
+
+
+@pytest.mark.parametrize("texto", [
+    "UNO SRL, CUIT 30-71234567-1, CABA 0,6 al 3%, Buenos Aires 0,4 al 1,5%",
+    "30712345671 UNO SRL; Responsable Inscripto; 901 CABA: 60% 3%; 902 Buenos Aires: 40% 1,5%",
+    "Cliente: UNO SRL\nCUIT: 30-71234567-1\nCABA: coeficiente 0.6, alícuota 3\nPcia. de Buenos Aires: alícuota 1.5 coeficiente 0.4",
+    "UNO SRL\n30-71234567-1\nCoeficiente CABA: 0,6\nAlícuota CABA: 3\nCoeficiente Buenos Aires: 0,4\nAlícuota Buenos Aires: 1,5%",
+    "Razón Social\tCUIT\tCoef. CABA\tAlíc. CABA\tCoef. Bs. As.\tAlíc. Bs. As.\nUNO SRL\t30-71234567-1\t0,6\t3\t0,4\t1,5",
+    "Cliente;CUIT;Jurisdicción;Coeficiente;Alícuota\nUNO SRL;30712345671;901;0,6;3\n;;Buenos Aires;0,4;1,5",
+])
+def test_clientes_desde_texto(texto):
+    r = traer(texto)
+    assert len(r["clientes"]) == 1 and r["avisos"] == []
+    c = r["clientes"][0]
+    assert (c["nombre"], c["cuit"], c["avisos"], c["error"]) == ("UNO SRL", "30712345671", [], None)
+    assert coeficientes(c) == {901: (0.6, 3), 902: (0.4, 1.5)}
+
+
+def test_texto_con_varios_clientes_y_claves(aislado):
+    texto = """UNO SRL - 30-71234567-1 - CABA 1 3%
+AGIP: 20-12345678-6 / cla;ve: 1
+Clave ARCA: perdida
+
+DOS DE CORDOBA SA 30-50000001-5 Córdoba 0,7 3,5 Santa Fe 0,2 3
+esto no es nada"""
+    r = traer(texto, guardar=True)
+    uno, dos = r["clientes"]
+    assert coeficientes(uno) == {901: (1, 3)} and uno["claves"] == ["agip"]
+    assert "cla;ve: 1" in aislado.values() and "perdida" not in aislado.values() and "cla;ve" not in json.dumps(r)
+    assert dos["nombre"] == "DOS DE CORDOBA SA" and coeficientes(dos) == {904: (0.7, 3.5), 921: (0.2, 3)}
+    assert dos["avisos"] == ["Los coeficientes suman 0,9 y tienen que sumar 1."]
+    assert r["avisos"] == ["Renglón 6: no se entendió «esto no es nada»."]
+    # Lo que el texto no trae queda como estaba.
+    r = traer("30-71234567-1\nAlícuota CABA: 4", guardar=True)["clientes"][0]
+    assert (r["nombre"], r["estado"], r["cambios"]) == ("UNO SRL", "cambia", ["CABA, alícuota: 3 → 4"])
+    assert traer("TRES SA 30-71234567-2")["clientes"][0]["error"].startswith("El CUIT no es válido")
 
 
 def test_descarga_carga_lo_que_baja_el_bot(monkeypatch):
@@ -328,7 +396,7 @@ def test_descarga_carga_lo_que_baja_el_bot(monkeypatch):
     def bajar(pedido):
         assert (pedido.desde, pedido.hasta, pedido.clave) == ("01/10/2026", "31/10/2026", "x")
         pedido.paso("Bajando")
-        return [("Xubio - IVA Ventas.xlsx", libro)]
+        pedido.bajado("Xubio - IVA Ventas.xlsx", libro, "ventas")
 
     def fallar(pedido):
         raise RuntimeError("fill('clave-secreta')")
@@ -348,3 +416,293 @@ def test_descarga_carga_lo_que_baja_el_bot(monkeypatch):
     assert [s["estado"] for s in estado["sitios"]] == ["ok", "error"]
     assert "clave-secreta" not in json.dumps(estado)
     assert api.get(f"/api/liquidaciones/{liq['id']}").json()["resultado"]["ventas"]["neto"] == 1000
+
+
+def esperar_descarga():
+    for _ in range(200):
+        estado = api.get("/api/descarga").json()
+        if not estado["activa"]:
+            return estado
+        time.sleep(0.05)
+    raise AssertionError("no terminó")
+
+
+def test_si_el_bot_falla_a_mitad_se_carga_lo_que_bajo(monkeypatch):
+    liq = importar()
+    url = f"/api/liquidaciones/{liq['id']}"
+    api.delete(f"{url}/archivos/arca")
+    api.delete(f"{url}/archivos/agip_per")
+
+    def arca(pedido):
+        pedido.paso("Consultando SIRE-IVA")
+        pedido.sin_datos |= {"arca_sire", "arca", "ventas"}
+        pedido.captura = b"foto"
+        pedido.intentar("SIRCREB", None, lambda: 1 / 0)
+
+    def agip(pedido):
+        buena = "CUIT;Razon Social;Fecha Percepcion;N° Comprobante;Monto Percibido\n30500000015;UNO;07/10/2026;A1;45,50\n"
+        pedido.bajado("AGIP - Percepciones.csv", buena.encode("latin-1"), "percepciones")
+        pedido.bajado("AGIP - Retenciones.csv", b"<html>Sesion vencida</html>", "retenciones")
+
+    monkeypatch.setattr(descargas.arca, "bajar", arca)
+    monkeypatch.setattr(descargas.agip, "bajar", agip)
+    for sitio in ("arca", "agip"):
+        api.put(f"/api/clientes/{liq['cliente_id']}/claves/{sitio}", json={"usuario": "20", "clave": "x"})
+    api.post(f"{url}/descargar", json={"sitios": ["arca", "agip"]})
+    sitios = {s["clave"]: s for s in esperar_descarga()["sitios"]}
+    assert sitios["arca"]["estado"] == "parcial" and sitios["arca"]["captura"]
+    assert "SIRCREB" in sitios["arca"]["problemas"][0] and "Consultando SIRE-IVA" in sitios["arca"]["problemas"][0]
+    assert api.get("/api/descarga/captura/arca").content == b"foto" and api.get("/api/descarga/captura/agip").status_code == 404
+    assert sitios["agip"]["estado"] == "parcial" and "Retenciones.csv» vino mal" in sitios["agip"]["problemas"][0]
+    cargados = {a["clase"]: a["cargado"] for a in api.get(url).json()["archivos"]}
+    assert cargados["arca"]["cantidad"] == 0 and cargados["agip_per"]["cantidad"] == 1
+    # «No hay ventas» no borra las que estaban.
+    assert cargados["ventas"]["cantidad"] > 0 and any("ya había" in p for p in sitios["arca"]["problemas"])
+    # Al reintentar uno, el otro conserva su resultado.
+    api.post(f"{url}/descargar", json={"sitios": ["agip"]})
+    assert {s["clave"]: s["estado"] for s in esperar_descarga()["sitios"]} == {"agip": "parcial", "arca": "parcial"}
+
+
+def test_no_se_carga_un_archivo_de_otro_mes_ni_de_otro_cliente():
+    liq = importar()
+    url = f"/api/liquidaciones/{liq['id']}/archivos"
+    libro = libro_iva("Cliente", [fila_libro(f"0{i}/08/2026", f"A-00001-0000000{i}", 10.0, 2.1) for i in range(1, 5)])
+    r = api.post(url, files=[("archivos", ("IVA Ventas.xlsx", libro))])
+    assert r.status_code == 400 and "es de otro mes: trae 08/2026" in r.json()["detail"]
+    r = api.post(url, files=[("archivos", ("20111111112CP102026.TXT", TXT_ARBA))])
+    assert r.status_code == 400 and "es del CUIT 20111111112" in r.json()["detail"]
+
+
+def test_vista_previa_de_un_archivo():
+    liq = importar()
+    url = f"/api/liquidaciones/{liq['id']}"
+    agip = "CUIT;Razon Social;Fecha Percepcion;N° Comprobante;Monto Percibido\n30500000015;UNO;07/10/2026;A1;1.045,50\n30500000015;DOS;30/09/2026;A2;4,50\n".encode("latin-1")
+    api.post(f"{url}/archivos", files=[("archivos", ("AGIP - Per.csv", agip))])
+    vista = api.get(f"{url}/archivos/agip_per/vista").json()
+    assert vista["nombre"] == "AGIP - Per.csv" and vista["leido"]["totales"] == [1050] and vista["leido"]["otro_mes"] == [1]
+    assert vista["original"][0]["filas"][1][1] == "UNO"
+    bajado = api.get(f"{url}/archivos/agip_per/original")
+    assert bajado.content == agip and bajado.headers["content-disposition"] == "attachment"
+    assert api.get(f"{url}/archivos/sirtac/vista").status_code == 404
+    # Al quitarlo no queda la copia en el disco.
+    carpeta = almacen.DATOS / "originales" / liq["id"]
+    assert any("AGIP" in a.name for a in carpeta.iterdir())
+    api.delete(f"{url}/archivos/agip_per")
+    assert not any("AGIP" in a.name for a in carpeta.iterdir())
+
+
+def celdas_borrador(liq):
+    hojas = borrador.vista(liq, calculo.calcular(liq))
+    return {(h["nombre"], c["ref"]): c.get("v") for h in hojas for f in h["filas"] for c in f if "ref" in c}
+
+
+@pytest.mark.parametrize("cambios", [
+    {}, {"categoria": "mono"},
+    {"iva": {"ajuste_cf": 3.5, "saldo_tecnico": 900, "saldo_libre": 40, "compensaciones": -15}},
+    {"transporte": {"base": 250.55, "alicuota": 2}},
+    {"jurisdicciones": [{"codigo": 901, "coeficiente": 0.3333, "alicuota": 3, "ajuste_base": 10, "saldo_anterior": 0},
+                        {"codigo": 918, "coeficiente": 0.3333, "alicuota": 3, "ajuste_base": 0, "saldo_anterior": 5},
+                        {"codigo": 923, "coeficiente": 0.3334, "alicuota": 1.5, "ajuste_base": 0, "saldo_anterior": 0}]},
+])
+def test_el_borrador_da_lo_mismo_que_el_calculo(cambios):
+    """Las fórmulas del Excel, resueltas, contra el cálculo: son dos cuentas independientes."""
+    liq = {**almacen.liquidacion(importar()["id"]), **cambios}
+    extra = {**liq["comprobantes"]["ventas"][0], "tipo": "Nota Crédito", "numero": "A-1", "neto": {"21": -50, "5": 20}, "iva": {"21": -10.5, "5": 1}, "total": -39.5}
+    liq["comprobantes"]["ventas"].append(extra)
+    liq["comprobantes"]["compras"].append({**extra, "neto": {"2.5": 40}, "iva": {"2.5": 1}, "total": 41})
+    r, celdas = calculo.calcular(liq), celdas_borrador(liq)
+    hoja = {ref: v for (h, ref), v in celdas.items() if h == "Liquidación"}
+
+    def al_lado(rotulo, col):
+        fila = next(ref[1:] for ref, v in hoja.items() if v == rotulo)
+        return hoja.get(f"{col}{fila}") or 0
+
+    igual = lambda a, b: abs(float(a) - float(b)) < 0.005  # noqa: E731
+    assert igual(hoja["B7"], r["base"])
+    assert igual(al_lado("INGRESOS BRUTOS", "H"), r["iibb"]["total"]["impuesto"] + r["iibb"]["total"]["adicional"])
+    assert igual(al_lado("IIBB A FAVOR", "H"), r["iibb"]["total"]["a_favor"])
+    assert igual(al_lado("INGRESOS BRUTOS A PAGAR", "I"), r["iibb"]["total"]["a_pagar"])
+    assert igual(al_lado("IVA DEBITO FISCAL", "H"), r["iva"]["debito"])
+    assert igual(al_lado("IVA CREDITO FISCAL TOTAL", "I"), r["iva"]["credito"])
+    assert igual(al_lado("IVA A PAGAR", "I"), r["iva"]["a_pagar"])
+    assert igual(al_lado("IVA A FAVOR (NUEVO)", "H"), r["iva"]["saldo_tecnico"] + r["iva"]["saldo_libre"])
+    for ref in [ref for ref, v in hoja.items() if v == "TOTALES"]:
+        assert igual(hoja[f"H{ref[1:]}"], hoja[f"I{ref[1:]}"])
+
+
+def test_excel_del_borrador():
+    liq = importar()
+    guardada = almacen.liquidacion(liq["id"])
+    guardada["comprobantes"]["ventas"][0]["nombre"] = "=1+1"
+    almacen.guardar_liquidacion(guardada)
+    wb = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{liq['id']}/borrador/excel").content))
+    assert wb.sheetnames == ["Ventas", "Compras", "Liquidación"] and wb.active.title == "Liquidación"
+    assert wb["Ventas"]["D6"].data_type == "s" and wb["Liquidación"]["B7"].value.startswith("=Ventas!")
+
+
+def test_controles_de_lo_que_falta():
+    liq = importar()
+    url = f"/api/liquidaciones/{liq['id']}"
+    r = api.delete(f"{url}/archivos/arca").json()["resultado"]
+    assert "arca" in r["faltan"] and any("ARCA" in c["titulo"] and c["titulo"].startswith("Falta cargar") for c in r["controles"])
+    r = api.put(f"{url}/archivos/arca/vacio").json()["resultado"]
+    assert "arca" not in r["faltan"]
+
+
+def test_sin_los_archivos_no_hay_excel():
+    liq = importar()
+    url = f"/api/liquidaciones/{liq['id']}"
+    assert api.get("/api/liquidaciones").json()[0]["faltan"] == 0
+    api.delete(f"{url}/archivos/compras")
+    for ruta in ("borrador", "borrador/excel", "excel"):
+        r = api.get(f"{url}/{ruta}")
+        assert r.status_code == 400 and "Falta cargar: Libro IVA Compras" in r.json()["detail"]
+    assert api.get(url).json()["resultado"]["faltan"] == ["compras"] and api.get("/api/liquidaciones").json()[0]["faltan"] == 1
+    # Marcar «No hubo en el mes» también vale.
+    api.put(f"{url}/archivos/compras/vacio")
+    assert api.get(f"{url}/borrador/excel").status_code == 200
+
+
+@pytest.mark.parametrize("cambios", [
+    {}, {"categoria": "mono"}, {"vencimiento": "2026-11-13", "fecha_pago": "2026-11-23"},
+    {"iva": {"ajuste_cf": 3.5, "saldo_tecnico": 900, "saldo_libre": 40, "compensaciones": 15}},
+    {"iva": {"ajuste_cf": 0, "saldo_tecnico": 90000, "saldo_libre": 40, "compensaciones": 0}},
+    {"transporte": {"base": 250.55, "alicuota": 2}},
+    {"jurisdicciones": [{"codigo": 901, "coeficiente": 0.3333, "alicuota": 3, "ajuste_base": 10, "saldo_anterior": 0},
+                        {"codigo": 918, "coeficiente": 0.3333, "alicuota": 3, "ajuste_base": 0, "saldo_anterior": 5},
+                        {"codigo": 923, "coeficiente": 0.3334, "alicuota": 1.5, "ajuste_base": 0, "saldo_anterior": 0}]},
+])
+def test_la_hoja_liq_da_lo_mismo_que_el_calculo(cambios):
+    liq = {**almacen.liquidacion(importar()["id"]), **cambios}
+    r = calculo.calcular(liq)
+    hoja = excel.vista(liq, r)[0]
+    v = {c["ref"]: c["v"] for fila in hoja["filas"] for c in fila if c.get("ref")}
+
+    def igual(ref, valor):
+        assert abs(float(v[ref] or 0) - float(valor)) < 0.005, (ref, v[ref], valor)
+    igual("B8", r["base"])
+    igual("I40", r["iibb"]["total"]["impuesto"] + r["iibb"]["total"]["adicional"])
+    igual("M40", r["iibb"]["total"]["a_pagar"])
+    igual("N40", -r["iibb"]["total"]["a_favor"])
+    igual("E47", r["iva"]["debito"])
+    igual("E52", r["iva"]["credito"])
+    igual("E63", r["iva"]["saldo_tecnico"] + r["iva"]["saldo_libre"] - r["iva"]["a_pagar"])
+    if cambios.get("fecha_pago"):
+        igual("T39", r["iibb"]["total"]["interes"])
+    totales = [ref[1:] for ref, x in v.items() if ref[0] == "J" and x == "TOTAL"]
+    assert len(totales) == 2
+    for f in totales:
+        igual(f"L{f}", v[f"M{f}"])
+    if not cambios:
+        # Los renglones quedan en las mismas celdas que en la planilla del estudio.
+        assert {x: v[x] for x in ("I45", "I49", "I56", "H60", "I68", "B63")} == {
+            "I45": "INGRESOS BRUTOS", "I49": "PERCEPCION DE IIBB PROV BS AS", "I56": "INGRESOS BRUTOS A PAGAR",
+            "H60": "ASIENTO - DEVENGAMIENTO DE IVA", "I68": "IVA A PAGAR", "B63": "Total"}
+        assert "A17" not in v and "A16" in v
+
+
+def test_comparar_con_un_excel():
+    id_ = importar()["id"]
+    comparar = lambda: api.post(f"/api/liquidaciones/{id_}/comparar", files={"archivo": ("FO.xlsx", papel())}).json()  # noqa: E731
+    r = comparar()
+    assert r["causas"] == [] and all(x["igual"] for x in r["resultados"])
+    liq = almacen.liquidacion(id_)
+    liq["movimientos"].append({**next(m for m in liq["movimientos"] if m["clase"] == "agip_per"), "nombre": "NUEVO SA", "cuit": "30500000023", "importe": 70.0})
+    liq["iva"]["saldo_libre"] = 50.21
+    almacen.guardar_liquidacion(liq)
+    r = comparar()
+    per, saldo = r["causas"]
+    assert (per["titulo"], per["pagina"], per["excel"]) == ("Percepciones de CABA", 115, 45)
+    assert [m["nombre"] for m in per["solo_pagina"]] == ["NUEVO SA"] and per["solo_excel"] == []
+    assert "le faltan 1" in per["motivo"] and "coincide con lo contabilizado en Xubio" in per["motivo"]
+    assert saldo["manual"] and saldo["excel"] == 50 and r["manual"]["iva"]["saldo_libre"] == 50
+    assert any("período 09/2026" in e for e in r["errores_excel"])
+    otro = api.post(f"/api/liquidaciones/{id_}/comparar", files={"archivo": ("FO.xlsx", papel(cuit="30-50000001-5"))})
+    assert otro.status_code == 400 and "otro CUIT" in otro.json()["detail"]
+
+
+def test_los_avisos_dicen_que_hacer():
+    r = calculo.calcular(liquidacion(vencimiento="2026-10-15", fecha_pago="2023-02-22", iva={"saldo_tecnico": 0.21}))
+    avisos = {c["titulo"]: c for c in r["controles"] if c["nivel"] != "ok"}
+    assert all(c["hacer"] for c in avisos.values())
+    texto = " | ".join(avisos)
+    for parte in ("centavos", "vencimiento (15/10/2026)", "fecha de pago (22/02/2023)"):
+        assert parte in texto
+
+
+def test_un_agente_en_varios_renglones_coincide():
+    a, b, x = movimiento("agip_per", 901, 30), movimiento("agip_per", 901, 15), movimiento("xubio_retper", 901, 45, origen="xubio")
+    cruce = calculo._cruce([a, b, x], 901, "percepcion", "Percepciones CABA (AGIP)")
+    assert cruce["agentes"] == cruce["solo_xubio"] == cruce["solo_organismo"] == []
+    cruce = calculo._cruce([a, x], 901, "percepcion", "Percepciones CABA (AGIP)")
+    assert [(c["xubio"], c["organismo"]) for c in cruce["agentes"]] == [(45, 30)]
+
+
+def test_los_saldos_salen_de_la_ddjj_anterior():
+    from app.bots.arca import leer_ddjj
+    ddjj = leer_ddjj([["202610", "$0,00", "$1.500,25", "$0,00", "$0,00"], ["202609", "$0,00", "$14.500,00", "$0,00", "$0,00"], ["202608", "$30,50", "$0,00", "$0,00", "$0,00"]])
+    assert ddjj == {"202610": 1500.25, "202609": 14500, "202608": -30.5}
+    liq = almacen.liquidacion(importar()["id"])
+    hecho, dudas = almacen.aplicar_ddjj(liq, {901: ddjj, 902: {"202608": 9.0}})
+    assert [j["saldo_anterior"] for j in liq["jurisdicciones"]] == [14500, 0]
+    assert len(hecho) == 1 and "decía $ 500,00" in hecho[0] and len(dudas) == 1 and "09/2026 de 902" in dudas[0]
+    avisos = [c["titulo"] for c in calculo.calcular(liq)["controles"] if c["nivel"] == "aviso"]
+    assert any("CABA: este mes ya se presentó" in t for t in avisos) and not any("no es el que se declaró" in t for t in avisos)
+    liq["jurisdicciones"][0]["saldo_anterior"] = 1
+    assert any("saldo anterior de CABA no es el que se declaró" in c["titulo"] for c in calculo.calcular(liq)["controles"])
+    # Si el mes anterior dio a pagar, no hay saldo a favor.
+    almacen.aplicar_ddjj(liq, {901: {"202609": -80.0}})
+    assert liq["jurisdicciones"][0]["saldo_anterior"] == 0
+
+
+def test_el_bot_de_saldos_no_toca_los_archivos(monkeypatch):
+    liq = importar()
+    api.put(f"/api/clientes/{liq['cliente_id']}/claves/arca", json={"usuario": "20", "clave": "x"})
+
+    def bajar(pedido):
+        assert pedido.jurisdicciones == [901, 902]
+        pedido.ddjj = {901: {"202609": 700.0}, 902: {"202609": 8.0}}
+    monkeypatch.setattr(descargas.arca, "bajar_saldos", bajar)
+    antes = almacen.liquidacion(liq["id"])["archivos"]
+    descargas._un_sitio("sifere", almacen.liquidacion(liq["id"]), almacen.cliente(liq["cliente_id"]))
+    despues = almacen.liquidacion(liq["id"])
+    assert [j["saldo_anterior"] for j in despues["jurisdicciones"]] == [700, 8] and despues["archivos"] == antes
+
+
+def test_los_importes_entran_en_su_columna():
+    liq = almacen.liquidacion(importar()["id"])
+    liq["comprobantes"]["ventas"][0]["neto"]["21"] = 1234567890.12
+    for datos in (excel.generar(liq, calculo.calcular(liq)), borrador.excel(liq, calculo.calcular(liq))):
+        for hoja in openpyxl.load_workbook(io.BytesIO(datos), data_only=True):
+            unidas = {c.coord for c in hoja.merged_cells.ranges}
+            for celda in (x for fila in hoja.iter_rows() for x in fila):
+                if isinstance(celda.value, (int, float)) and "#,##0.00" in celda.number_format and celda.coordinate not in unidas:
+                    # 10/11 por la letra más chica de la hoja Liq.
+                    assert hoja.column_dimensions[celda.column_letter].width >= len(f"{celda.value:,.2f}") * 10 / 11, (hoja.title, celda.coordinate)
+
+
+def test_el_excel_sale_con_los_resultados_escritos():
+    liq = almacen.liquidacion(importar()["id"])
+    r = calculo.calcular(liq)
+    datos = excel.generar(liq, r)
+    con, sin = (openpyxl.load_workbook(io.BytesIO(datos), data_only=d)["Liq 102026"] for d in (True, False))
+    assert abs(con["N14"].value + float(r["iibb"]["filas"][0]["a_favor"])) < 0.005 and sin["N14"].value.startswith("=MIN")
+    assert con["F63"].value in ("Saldo a favor", "Saldo a pagar", "Sin saldo")
+    # Las celdas unidas llevan borde solo por afuera.
+    assert not (sin["D2"].border.left and sin["D2"].border.left.style)
+
+
+def test_armar_solo_con_un_excel():
+    subir = lambda datos, donde="": api.post(f"/api/prueba{donde}", files={"archivo": ("FO.xlsx", datos)})  # noqa: E731
+    r = subir(papel()).json()
+    assert r["prueba"] | {"archivo_ok": True, "ventas": 1, "compras": 1, "periodo": "2026-10"} == r["prueba"]
+    assert [len(f) for f in r["hojas"]["pagina"]["filas"]] == [len(f) for f in r["hojas"]["excel"]["filas"]]
+    assert r["hojas"]["pagina"]["anchos"] == r["hojas"]["excel"]["anchos"]
+    e60 = next(d for d in r["hojas"]["diferencias"] if d["ref"] == "E60")
+    assert e60["excel"] == -9999 and e60["titulo"] == "Saldo final · I párrafo"
+    assert api.get("/api/liquidaciones").json() == [] and api.get("/api/clientes").json()["clientes"] == []
+    # El archivo que arma la página, vuelto a cargar, da igual en todos los recuadros.
+    armado = subir(papel(), "/excel")
+    vuelta = subir(armado.content).json()
+    assert vuelta["hojas"]["diferencias"] == [] and vuelta["hojas"]["iguales"] > 200 and vuelta["prueba"]["archivo_ok"]
+    assert subir(b"hola").status_code == 400

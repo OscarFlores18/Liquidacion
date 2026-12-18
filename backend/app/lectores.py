@@ -61,6 +61,8 @@ class Lectura:
     # Solo del FO 04-03: cliente, cuit, jurisdicciones, iva, transporte, vencimiento, periodo.
     papel: dict | None = None
     avisos: list[str] = field(default_factory=list)
+    # El CUIT del contribuyente, cuando el archivo lo dice (ARBA lo pone en el nombre).
+    titular: str = ""
 
     def sumar(self, otra: "Lectura") -> None:
         self.clases |= otra.clases
@@ -68,6 +70,7 @@ class Lectura:
         self.compras += otra.compras
         self.movimientos += otra.movimientos
         self.avisos += otra.avisos
+        self.titular = self.titular or otra.titular
         self.papel = self.papel or otra.papel
 
 
@@ -593,11 +596,25 @@ def _leer_papel(hojas: dict[str, list[list]], liq: list[list]) -> dict:
     return papel
 
 
+def _leer_ret_y_per(filas: list[list], salida: Lectura) -> None:
+    """La hoja «Ret y Per» de un FO 04-03 armado por esta misma página."""
+    clases = {titulo: clase for clase, titulo in CLASES.items()}
+    for f in filas:
+        if len(f) < 9 or f[8] not in clases:
+            continue
+        m = _movimiento(clases[f[8]], f[2], f[1], numero(f[7]) or 0.0, fecha_=fecha(f[3]), cuit_=cuit(f[4]) or "", nombre=f[5], numero_=f[6])
+        salida.movimientos.append(m | {"origen": str(f[0]).lower()})
+        salida.clases.add(clases[f[8]])
+
+
 def _leer_fo(hojas: dict[str, list[list]], nombre_liq: str) -> Lectura:
     salida = Lectura()
     for nombre, filas in hojas.items():
         hoja = normalizar(nombre)
         if not re.match(r"ventas|compras|per iibb|ret iibb|sircreb|ret y per", hoja):
+            continue
+        if filas and [normalizar(v) for v in filas[0][:3]] == ["origen", "impuesto", "tipo"]:
+            _leer_ret_y_per(filas[1:], salida)
             continue
         for nombres, datos in _tablas(filas):
             _leer_tabla(_firma(nombres), datos, salida)
@@ -643,10 +660,28 @@ def _leer_zip(contenido: bytes) -> Lectura:
     return salida
 
 
+def verificar(lectura: Lectura, cuit_cliente: str, periodo: str) -> None:
+    """Frena un archivo de otro contribuyente o de otro mes: pisaría lo bueno sin que se note."""
+    if lectura.titular and lectura.titular != cuit_cliente:
+        raise ArchivoInvalido(f"es del CUIT {lectura.titular} y esta liquidación es del {cuit_cliente}. No se cargó.")
+    # Las recaudaciones bancarias traen la fecha de presentación, que es del mes siguiente.
+    fechas = [c["fecha"] for c in lectura.ventas + lectura.compras]
+    fechas += [m["fecha"] for m in lectura.movimientos if m["fecha"] and m["tipo"] != "recaudacion"]
+    if len(fechas) >= 3 and not any(f.startswith(periodo) for f in fechas):
+        meses = sorted({f"{f[5:7]}/{f[:4]}" for f in fechas})
+        raise ArchivoInvalido(f"es de otro mes: trae {', '.join(meses[:3])} y esta liquidación es de {periodo[5:]}/{periodo[:4]}. No se cargó.")
+
+
 def leer(nombre: str, contenido: bytes) -> Lectura:
     """Reconoce el archivo por lo que tiene adentro y lo lee."""
     try:
-        return _leer(nombre, contenido)
+        lectura = _leer(nombre, contenido)
+        m = re.search(r"(?<!\d)(\d{11})C[PRBT]\d|\bRP-(\d{11})-", nombre.upper())
+        lectura.titular = lectura.titular or (m and (m[1] or m[2])) or ""
+        if re.search(r"\bRP-\d{11}-", nombre.upper()) and nombre.lower().endswith(".zip"):
+            # La «Descarga para Importar» viene completa: el tipo que no trae es porque no hubo.
+            lectura.clases |= {clase for clase, _ in _ARBA.values()}
+        return lectura
     except ArchivoInvalido:
         raise
     except Exception as e:

@@ -41,6 +41,14 @@ export class PeriodoPipe implements PipeTransform {
   }
 }
 
+/** «2026-10» → «oct». */
+@Pipe({ name: 'mesCorto' })
+export class MesCortoPipe implements PipeTransform {
+  transform(valor: string): string {
+    return new Date(2000, Number(valor.slice(5)) - 1, 1).toLocaleDateString('es-AR', { month: 'short' }).replace('.', '');
+  }
+}
+
 @Pipe({ name: 'cuit' })
 export class CuitPipe implements PipeTransform {
   transform(valor: string): string {

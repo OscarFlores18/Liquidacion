@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+import os
 import re
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import almacen, calculo, credenciales, descargas, excel
-from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer
+from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, descargas, excel, vistas
+from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 from .lectores import cuit as limpiar_cuit
 
 MAX_ARCHIVO = 25 * 1024 * 1024
@@ -168,12 +171,12 @@ def _mismos_datos(a: Lectura, b: Lectura, clase: str) -> bool:
     return firma(a) == firma(b)
 
 
-async def _recibir(archivo: UploadFile) -> Lectura:
+async def _recibir(archivo: UploadFile) -> tuple[Lectura, bytes]:
     contenido = await archivo.read(MAX_ARCHIVO + 1)
     if len(contenido) > MAX_ARCHIVO:
         raise ArchivoInvalido(f"{archivo.filename}: pesa más de 25 MB.")
     try:
-        return leer(archivo.filename or "", contenido)
+        return leer(archivo.filename or "", contenido), contenido
     except ArchivoInvalido as e:
         raise type(e)(f"{archivo.filename}: {e}") from e
 
@@ -222,34 +225,54 @@ def guardar_xubio(datos: Clave):
     return credenciales.estado(credenciales.XUBIO)
 
 
-@app.post("/api/clientes/importar")
-async def importar_clientes(archivo: Annotated[UploadFile, File()]):
-    """El config.json de la app de escritorio: clientes, CUIT, coeficientes y claves."""
+def _importar(traido: dict, guardar: bool) -> dict:
+    previo, datos, avisos = clientes_archivo.combinar(traido, almacen.clientes())
+    fila = {**datos, "renglon": traido["renglon"], "avisos": avisos, "cambios": [], "claves": [], "error": None, "estado": "error", "id": None}
     try:
-        lista = json.loads((await archivo.read(MAX_ARCHIVO)).decode("utf-8-sig"))["clientes"]
-        entradas = [(nombre, dict(c)) for nombre, c in lista.items()]
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise ArchivoInvalido("No es el config.json de la app de liquidaciones.") from None
-    nuevos, omitidos = 0, []
-    for nombre, c in entradas:
-        agip, arba, arca = (c.get(s) or {} for s in credenciales.SISTEMAS)
-        try:
-            datos = Cliente(
-                nombre=nombre, cuit=agip.get("cuit_representado") or arca.get("cuit_representado") or arba.get("cuit") or "",
-                categoria="mono" if str(c.get("categoria") or "").lower().startswith("mono") else "ri",
-                jurisdicciones=[{k: j.get(k) or 0 for k in ("codigo", "coeficiente", "alicuota")} for j in c.get("jurisdicciones") or []])
-        except ValueError:
-            omitidos.append(nombre)
+        if not datos["nombre"]:
+            raise ValueError("Falta el nombre.")
+        if not datos["cuit"]:
+            raise ValueError("Falta el CUIT.")
+        datos = Cliente(**datos).model_dump()
+    except ValueError as e:
+        error = e.errors()[0] if isinstance(e, ValidationError) else None
+        fila["error"] = str(e) if not error else error["msg"].removeprefix("Value error, ") if error["type"] == "value_error" \
+            else "Hay un coeficiente, una alícuota o un nombre que no es válido."
+        return fila
+    cuentas = {}
+    for sistema, cuenta in traido["claves"].items():
+        if not cuenta.get("clave"):
             continue
-        guardado = next((x for x in almacen.clientes() if x["cuit"] == datos.cuit), None)
-        if not guardado:
-            guardado = almacen.guardar_cliente(datos.model_dump())
-            nuevos += 1
-        for sistema, cuenta in zip(credenciales.SISTEMAS, (agip, arba, arca)):
-            usuario = cuenta.get("cuit_login") or cuenta.get("cuit")
-            if usuario and cuenta.get("clave"):
-                credenciales.guardar(sistema, usuario, cuenta["clave"], guardado["id"])
-    return {"nuevos": nuevos, "total": len(entradas), "omitidos": omitidos}
+        usuario = cuenta.get("usuario") or (credenciales.estado(sistema, previo["id"])["usuario"] if previo else "")
+        if usuario:
+            cuentas[sistema] = Clave(usuario=usuario, clave=cuenta["clave"])
+        else:
+            avisos.append(f"La clave de {sistema.upper()} no se guarda: falta el usuario.")
+    fila["claves"] = list(cuentas)
+    fila["cambios"] = clientes_archivo.diferencias(previo, datos) if previo else []
+    fila["estado"] = "nuevo" if not previo else "cambia" if fila["cambios"] or cuentas else "igual"
+    fila["id"] = previo["id"] if previo else None
+    if guardar:
+        if not previo or fila["cambios"]:
+            fila["id"] = almacen.guardar_cliente(datos, fila["id"])["id"]
+        for sistema, cuenta in cuentas.items():
+            credenciales.guardar(sistema, cuenta.usuario, cuenta.clave, fila["id"])
+    return fila
+
+
+@app.post("/api/clientes/importar")
+async def importar_clientes(archivo: Annotated[UploadFile | None, File()] = None, texto: Annotated[str, Form()] = "",
+                            guardar: Annotated[bool, Form()] = False):
+    """Clientes de un Excel o de un texto. Sin `guardar` solo muestra qué haría. Las claves no vuelven."""
+    contenido = await archivo.read(MAX_ARCHIVO) if archivo else None
+    traidos, avisos = clientes_archivo.leer(archivo.filename or "" if archivo else "", contenido, texto)
+    return {"clientes": [_importar(t, guardar) for t in traidos], "avisos": avisos}
+
+
+@app.get("/api/clientes/modelo")
+def modelo_clientes():
+    return Response(clientes_archivo.modelo(almacen.clientes()),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 # --- Liquidaciones -------------------------------------------------------------------------
@@ -268,7 +291,7 @@ def crear(datos: Nueva):
 @app.post("/api/liquidaciones/importar")
 async def importar_papel(archivo: Annotated[UploadFile, File()]):
     """Crea la liquidación (y el cliente, si no está) a partir del FO 04-03 completo."""
-    lectura = await _recibir(archivo)
+    lectura, contenido = await _recibir(archivo)
     papel = lectura.papel
     if not papel:
         raise ArchivoInvalido("Ese archivo no es el papel de trabajo FO 04-03 completo. Para cargarlo, creá primero la liquidación del mes.")
@@ -281,7 +304,8 @@ async def importar_papel(archivo: Annotated[UploadFile, File()]):
                 {k: j[k] for k in ("codigo", "coeficiente", "alicuota")} for j in papel["jurisdicciones"]])
             cliente = almacen.guardar_cliente(datos.model_dump())
         liq = almacen.crear_liquidacion(cliente["id"], papel["periodo"])
-        almacen.aplicar_papel(almacen.incorporar(liq, archivo.filename or "FO 04-03", lectura), papel)
+        nombre = archivo.filename or "FO 04-03.xlsx"
+        almacen.aplicar_papel(almacen.incorporar(liq, nombre, lectura, almacen.guardar_original(liq, nombre, contenido)), papel)
         return _completa(almacen.guardar_liquidacion(liq))
 
 
@@ -305,19 +329,24 @@ def cambiar(id_: str, datos: Manual):
 
 @app.post("/api/liquidaciones/{id_}/archivos")
 async def cargar(id_: str, archivos: Annotated[list[UploadFile], File()]):
-    almacen.liquidacion(id_)
-    lecturas: list[tuple[str, Lectura]] = []
+    actual = almacen.liquidacion(id_)
+    lecturas: list[tuple[str, Lectura, bytes]] = []
     vistas: dict[str, tuple[str, Lectura]] = {}
     omitidos: list[str] = []
     for archivo in archivos:
         nombre = archivo.filename or ""
         try:
-            lectura = await _recibir(archivo)
+            lectura, contenido = await _recibir(archivo)
         except NoHaceFalta:
             if len(archivos) == 1:
                 raise
             omitidos.append(nombre)
             continue
+        if not lectura.papel:
+            try:
+                verificar(lectura, actual["cuit"], actual["periodo"])
+            except ArchivoInvalido as e:
+                raise ArchivoInvalido(f"{nombre}: {e}") from None
         repetidas = [c for c in lectura.clases if c in vistas]
         for clase in repetidas:
             # Dos archivos distintos del mismo tipo se pisarían: que la persona decida cuál va.
@@ -327,10 +356,10 @@ async def cargar(id_: str, archivos: Annotated[list[UploadFile], File()]):
             omitidos.append(nombre)
             continue
         vistas.update({c: (nombre, lectura) for c in lectura.clases})
-        lecturas.append((nombre, lectura))
+        lecturas.append((nombre, lectura, contenido))
     with almacen.candado:
         liq = almacen.liquidacion(id_)
-        for nombre, lectura in lecturas:
+        for nombre, lectura, contenido in lecturas:
             papel = lectura.papel
             if papel:
                 if papel["cuit"] and papel["cuit"] != liq["cuit"]:
@@ -338,7 +367,7 @@ async def cargar(id_: str, archivos: Annotated[list[UploadFile], File()]):
                 if papel["periodo"] != liq["periodo"]:
                     raise ArchivoInvalido(f"{nombre}: es de otro mes ({papel['periodo'][5:]}/{papel['periodo'][:4]}).")
                 almacen.aplicar_papel(liq, papel)
-            almacen.incorporar(liq, nombre, lectura)
+            almacen.incorporar(liq, nombre, lectura, almacen.guardar_original(liq, nombre, contenido))
         return _completa(almacen.guardar_liquidacion(liq), omitidos)
 
 
@@ -362,9 +391,76 @@ def sin_movimientos(id_: str, clase: str):
         return _completa(almacen.guardar_liquidacion(liq))
 
 
+@app.get("/api/liquidaciones/{id_}/archivos/{clase}/vista")
+def ver_archivo(id_: str, clase: str):
+    liq = almacen.liquidacion(id_)
+    if not any(a["clase"] == _clase(clase) for a in liq["archivos"]):
+        raise HTTPException(404, "Ese archivo no está cargado.")
+    return _json(vistas.ver(liq, clase, almacen.original(liq, clase)))
+
+
+@app.get("/api/liquidaciones/{id_}/archivos/{clase}/original")
+def bajar_original(id_: str, clase: str):
+    guardado = almacen.original(almacen.liquidacion(id_), _clase(clase))
+    if not guardado:
+        raise HTTPException(404, "No quedó una copia de ese archivo.")
+    # Siempre como descarga: lo que vino de afuera no se abre dentro de la página.
+    return Response(guardado[1], media_type="application/octet-stream", headers={"Content-Disposition": "attachment"})
+
+
+def _con_archivos(id_: str) -> dict:
+    """La liquidación, si tiene todos los archivos obligatorios: sin ellos el Excel saldría mal."""
+    liq = almacen.liquidacion(id_)
+    faltan = calculo.faltantes(liq)
+    if faltan:
+        raise ValueError(f"Todavía no se puede armar el Excel. Falta cargar: {', '.join(CLASES[c] for c in faltan)}.")
+    return liq
+
+
+@app.get("/api/liquidaciones/{id_}/liq")
+def ver_liq(id_: str):
+    liq = _con_archivos(id_)
+    return _json(excel.vista(liq, calculo.calcular(liq)))
+
+
+@app.post("/api/liquidaciones/{id_}/comparar")
+async def comparar_con(id_: str, archivo: Annotated[UploadFile, File()]):
+    """Contra un FO 04-03 ya hecho. No guarda nada."""
+    lectura, contenido = await _recibir(archivo)
+    return _json(comparar.comparar(_con_archivos(id_), archivo.filename or "el Excel", contenido, lectura))
+
+
+@app.post("/api/prueba")
+async def probar(archivo: Annotated[UploadFile, File()]):
+    """La hoja «Liq» armada solo con los datos de un FO 04-03, al lado de la que trae. No guarda nada."""
+    lectura, contenido = await _recibir(archivo)
+    return _json(comparar.probar(archivo.filename or "el Excel", contenido, lectura))
+
+
+@app.post("/api/prueba/excel")
+async def bajar_prueba(archivo: Annotated[UploadFile, File()]):
+    lectura, _ = await _recibir(archivo)
+    liq = comparar.solo_del_archivo(archivo.filename or "el Excel", lectura)
+    return Response(excel.generar(liq, calculo.calcular(liq)),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/liquidaciones/{id_}/borrador")
+def ver_borrador(id_: str):
+    liq = _con_archivos(id_)
+    return _json(borrador.vista(liq, calculo.calcular(liq)))
+
+
+@app.get("/api/liquidaciones/{id_}/borrador/excel")
+def bajar_borrador(id_: str):
+    liq = _con_archivos(id_)
+    return Response(borrador.excel(liq, calculo.calcular(liq)),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 @app.get("/api/liquidaciones/{id_}/excel")
 def bajar_excel(id_: str):
-    liq = almacen.liquidacion(id_)
+    liq = _con_archivos(id_)
     return Response(excel.generar(liq, calculo.calcular(liq)),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -383,7 +479,59 @@ def ver_descarga():
     return descargas.estado()
 
 
+@app.get("/api/descarga/captura/{sitio}")
+def ver_captura(sitio: str):
+    """La pantalla del sitio en el momento en que frenó el bot."""
+    imagen = descargas.captura(sitio)
+    if not imagen:
+        raise HTTPException(404, "No quedó una captura.")
+    return Response(imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/descarga/cancelar")
 def cancelar_descarga():
     descargas.cancelar()
     return descargas.estado()
+
+
+# --- Versión nueva de la app --------------------------------------------------------------------
+
+@app.get("/api/actualizacion")
+def ver_actualizacion():
+    return actualizacion.buscar()
+
+
+@app.get("/api/actualizacion/estado")
+def estado_actualizacion():
+    return actualizacion.estado()
+
+
+@app.post("/api/actualizacion/bajar")
+def bajar_actualizacion():
+    info = actualizacion.buscar(forzar=True)
+    if not (info["hay_nueva"] and info["puede_instalar"]):
+        raise HTTPException(400, "No se pudo llegar a la versión nueva. Fijate si hay internet y probá de nuevo.")
+    return actualizacion.bajar()
+
+
+@app.post("/api/actualizacion/instalar")
+def instalar_actualizacion():
+    return actualizacion.instalar_ahora(descargas.estado()["activa"])
+
+
+# --- La página, en la app de escritorio ---------------------------------------------------------
+# En desarrollo la sirve Angular; la app instalada dice en LIQUIDACION_WEB dónde quedó compilada.
+
+if os.environ.get("LIQUIDACION_WEB"):
+    WEB = Path(os.environ["LIQUIDACION_WEB"]).resolve()
+    # En algunas PC el registro de Windows dice que un .js es texto y el navegador no lo ejecuta.
+    mimetypes.add_type("text/javascript", ".js")
+
+    @app.get("/{ruta:path}", include_in_schema=False)
+    def pagina(ruta: str):
+        if ruta.startswith("api/"):
+            raise HTTPException(404, "No existe.")
+        archivo = (WEB / ruta).resolve()
+        if ruta and archivo.is_file() and archivo.is_relative_to(WEB):
+            return FileResponse(archivo)
+        return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})

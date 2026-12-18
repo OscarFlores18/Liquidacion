@@ -34,9 +34,23 @@ ADICIONAL_IMPUESTO = {918: Decimal("0.2")}
 ADICIONAL_BASE = {923: Decimal("0.005")}
 
 MISMO_DINERO = {"sircreb": "arba_banc", "sirtac": "arba_tarj"}
+# Lo que hace falta para cerrar el mes: (clase, cómo se llama, jurisdicción que lo pide).
+ESPERADOS = (
+    ("agip_per", "percepciones de AGIP", 901), ("agip_ret", "retenciones de AGIP", 901),
+    ("arba_per", "percepciones de ARBA", 902), ("arba_ret", "retenciones de ARBA", 902),
+    ("arba_banc", "recaudaciones bancarias de ARBA", 902), ("arca", "retenciones y percepciones de ARCA", None),
+)
 ALICUOTAS_IVA = ("21", "10.5", "27", "5", "2.5")
 CERO = Decimal("0")
 CENTAVO = Decimal("0.01")
+
+
+def faltantes(liq: dict) -> list[str]:
+    """Los archivos sin los cuales no se puede armar el Excel."""
+    cargadas = {a["clase"] for a in liq.get("archivos", [])}
+    codigos = {j["codigo"] for j in liq["jurisdicciones"]}
+    obligatorios = [c for c in ("ventas", "compras") if c not in cargadas and not liq["comprobantes"][c]]
+    return obligatorios + [c for c, _, j in ESPERADOS if c not in cargadas and (j is None or j in codigos)]
 
 
 def dec(valor) -> Decimal:
@@ -50,6 +64,10 @@ def redondear(valor: Decimal) -> Decimal:
 def pesos(valor: Decimal) -> str:
     """1234.5 -> «$ 1.234,50», para los textos de los controles."""
     return "$ " + f"{valor:,.2f}".replace(",", "#").replace(".", ",").replace("#", ".")
+
+
+def _dia(iso: str) -> str:
+    return f"{iso[8:]}/{iso[5:7]}/{iso[:4]}"
 
 
 def nombre_jurisdiccion(codigo: int) -> str:
@@ -113,12 +131,22 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
             pendientes.remove(par)
         else:
             solo_xubio.append(m)
+    # Un banco puede estar en Xubio en un solo renglón y en el organismo en varios: si el agente suma lo mismo, coincide.
+    agentes = []
+    for quien in dict.fromkeys(m["cuit"] for m in solo_xubio + pendientes):
+        en_x, en_o = ([m for m in lado if m["cuit"] == quien] for lado in (solo_xubio, pendientes))
+        x, o = (sum((dec(m["importe"]) for m in lado), CERO) for lado in (en_x, en_o))
+        if en_x and en_o and abs(x - o) <= CENTAVO:
+            solo_xubio = [m for m in solo_xubio if m["cuit"] != quien]
+            pendientes = [m for m in pendientes if m["cuit"] != quien]
+        else:
+            agentes.append({"cuit": quien, "nombre": next((m["nombre"] for m in en_x + en_o if m["nombre"]), quien), "xubio": x, "organismo": o})
     total_o = sum((dec(m["importe"]) for m in organismo), CERO)
     total_x = sum((dec(m["importe"]) for m in xubio), CERO)
     return {
         "titulo": titulo, "total_organismo": total_o, "total_xubio": total_x,
         "diferencia": total_x - total_o, "coinciden": len(xubio) - len(solo_xubio),
-        "solo_xubio": solo_xubio, "solo_organismo": pendientes,
+        "solo_xubio": solo_xubio, "solo_organismo": pendientes, "agentes": agentes,
     }
 
 
@@ -248,74 +276,131 @@ def _asiento_iva(iva: dict, compras: dict) -> dict:
 def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces: list[dict]) -> list[dict]:
     salida = []
 
-    def agregar(nivel: str, titulo: str, detalle: str = ""):
-        salida.append({"nivel": nivel, "titulo": titulo, "detalle": detalle})
+    def agregar(nivel: str, titulo: str, detalle: str = "", hacer: str = ""):
+        """`detalle` dice qué pasa; `hacer`, cómo se resuelve."""
+        salida.append({"nivel": nivel, "titulo": titulo, "detalle": detalle, "hacer": hacer})
 
     cargadas = {a["clase"] for a in liq.get("archivos", [])}
     suma = iibb["total"]["coeficiente"]
     if not iibb["filas"]:
-        agregar("error", "No hay jurisdicciones cargadas", "Sin coeficientes no se puede repartir la base de IIBB.")
+        agregar("error", "No hay jurisdicciones cargadas", "Sin coeficientes no se puede repartir la base de IIBB.", "Agregalas en Cálculo, Ingresos Brutos.")
     elif suma != 1:
-        agregar("error", "Los coeficientes no suman 1", f"Suman {str(suma.normalize()).replace('.', ',')}: parte de la base queda sin repartir o se reparte de más.")
+        agregar("error", "Los coeficientes no suman 1", f"Suman {str(suma.normalize()).replace('.', ',')}: parte de la base queda sin repartir o se reparte de más.",
+                "Corregilos en Cálculo, Ingresos Brutos.")
     else:
         agregar("ok", "Los coeficientes suman 1")
     sin_alicuota = [f["nombre"] for f in iibb["filas"] if f["neto"] and not f["alicuota"]]
     if sin_alicuota:
-        agregar("error", "Falta la alícuota", f"Sin alícuota el impuesto da cero: {', '.join(sin_alicuota)}.")
+        agregar("error", "Falta la alícuota", f"Sin alícuota el impuesto da cero: {', '.join(sin_alicuota)}.", "Cargala en Cálculo, Ingresos Brutos.")
 
     periodo = liq["periodo"]
     for libro, titulo in (("ventas", "Ventas"), ("compras", "Compras")):
         filas = liq["comprobantes"][libro]
         if not filas:
-            agregar("error" if libro not in cargadas else "aviso", f"No hay comprobantes de {titulo}", f"Cargá el Libro IVA {titulo} del período.")
+            agregar("error" if libro not in cargadas else "aviso", f"No hay comprobantes de {titulo}", "El archivo no trae ninguno para este mes.", f"Cargá el Libro IVA {titulo} del período en Archivos.")
             continue
         fuera = [f for f in filas if not f["fecha"].startswith(periodo)]
         if fuera:
             agregar("aviso", f"{titulo}: {len(fuera)} comprobante(s) con fecha de otro mes",
-                    "; ".join(f"{f['numero']} de {f['nombre']} ({f['fecha']})" for f in fuera[:5]))
+                    "; ".join(f"{f['numero']} de {f['nombre']} ({_dia(f['fecha'])})" for f in fuera[:5]) + (f" y {len(fuera) - 5} más." if len(fuera) > 5 else "."),
+                    "Están sumados. Fijate si corresponden a este mes; si no, corregilos en Xubio y volvé a cargar el libro.")
         repetidos = [c for c, n in Counter((f["cuit"], f["tipo"], f["numero"], str(f["total"])) for f in filas).items() if n > 1]
         if repetidos:
-            agregar("error", f"{titulo}: comprobantes repetidos", "; ".join(f"{c[1]} {c[2]}" for c in repetidos[:5]))
+            agregar("error", f"{titulo}: comprobantes repetidos", "; ".join(f"{c[1]} {c[2]}" for c in repetidos[:5]) + ". Se están sumando dos veces.",
+                    "Borrá el repetido en Xubio y volvé a cargar el libro.")
         mal = []
         for f in filas:
             for a in ALICUOTAS_IVA:
                 if abs(dec(f["neto"].get(a)) * dec(a) / 100 - dec(f["iva"].get(a))) > 1:
                     mal.append(f["numero"])
         if mal:
-            agregar("aviso", f"{titulo}: el IVA no coincide con el neto en {len(mal)} comprobante(s)", ", ".join(mal[:8]))
+            agregar("aviso", f"{titulo}: el IVA no coincide con el neto en {len(mal)} comprobante(s)", ", ".join(mal[:8]) + ".",
+                    "Abrilos en Xubio y revisá el neto y la alícuota.")
         if not (fuera or repetidos or mal):
             agregar("ok", f"{titulo}: {len(filas)} comprobantes, todos del período y con el IVA bien calculado")
 
     if ventas["no_gravado"] and not es_monotributista(liq):
         agregar("aviso", f"Hay {pesos(ventas['no_gravado'])} de ventas no gravadas o exentas",
-                "La planilla no las suma a la base de IIBB. Si tributan, cargalas como ajuste de base.")
+                "No se suman a la base de IIBB.", "Si tributan, cargalas como ajuste de base en Cálculo, Ingresos Brutos.")
+
+    codigos = {f["codigo"] for f in iibb["filas"]}
+    faltan = [t for c, t, j in ESPERADOS if c not in cargadas and (j is None or j in codigos)]
+    if faltan:
+        agregar("aviso", f"Falta cargar: {', '.join(faltan)}",
+                "Hasta tenerlos, el importe a pagar puede estar de más.", "Cargalos en Archivos. Si en el mes no hubo, marcá «No hubo en el mes».")
+    if not any(dec(j.get("saldo_anterior")) for j in liq["jurisdicciones"]) \
+            and not any(dec(liq.get("iva", {}).get(k)) for k in ("saldo_tecnico", "saldo_libre")):
+        agregar("aviso", "Los saldos a favor del mes anterior están en cero",
+                "Un saldo a favor se descuenta de lo que hay que pagar.", "Traé el de IIBB de SIFERE en Archivos. El de IVA cargalo en Cálculo, IVA.")
+    sifere = liq.get("sifere") or {}
+    for f in iibb["filas"]:
+        clave, nombre = str(f["codigo"]), f["nombre"]
+        declarado = sifere.get("anterior", {}).get(clave)
+        if declarado is not None and abs(dec(declarado) - f["saldo_anterior"]) > CENTAVO:
+            agregar("aviso", f"El saldo anterior de {nombre} no es el que se declaró",
+                    f"Acá dice {pesos(f['saldo_anterior'])} y la declaración del mes anterior en SIFERE, {pesos(dec(declarado))}.",
+                    "Poné el de SIFERE en Cálculo, Ingresos Brutos, salvo que se haya rectificado.")
+        presentado = sifere.get("presentado", {}).get(clave)
+        if presentado is not None:
+            resultado_mes = f["a_favor"] - f["a_pagar"]
+            if abs(dec(presentado) - resultado_mes) > 1:
+                en = lambda v: f"{pesos(abs(v))} {'a favor' if v >= 0 else 'a pagar'}"  # noqa: E731
+                agregar("aviso", f"{nombre}: este mes ya se presentó en SIFERE con otro resultado",
+                        f"Se declaró {en(dec(presentado))} y acá da {en(resultado_mes)}: {pesos(abs(dec(presentado) - resultado_mes))} de diferencia.",
+                        "Consultá con quien firma si se rectifica o si la diferencia se toma en un mes siguiente.")
+            else:
+                agregar("ok", f"{nombre}: coincide con lo presentado en SIFERE")
+    chicos = [(n, v) for n, v in [(f"IIBB {f['nombre']}", f["saldo_anterior"]) for f in iibb["filas"]]
+              + [("IVA, saldo técnico", dec(liq.get("iva", {}).get("saldo_tecnico"))), ("IVA, libre disponibilidad", dec(liq.get("iva", {}).get("saldo_libre")))]
+              if 0 < abs(v) < 1]
+    if chicos:
+        agregar("aviso", "Hay un saldo anterior de centavos", "; ".join(f"{n}: {pesos(v)}" for n, v in chicos) + ". Cambia lo que hay que pagar.",
+                "Parece cargado por error. Si el mes anterior no dejó saldo, poné 0 en Cálculo.")
+    vence, pago = liq.get("vencimiento"), liq.get("fecha_pago")
+    if vence and vence[:7] <= periodo:
+        agregar("aviso", f"El vencimiento ({_dia(vence)}) no es posterior al mes que se liquida", f"{periodo[5:]}/{periodo[:4]} vence al mes siguiente.",
+                "Corregí la fecha de vencimiento en Cálculo, Ingresos Brutos.")
+    if pago and pago[:7] <= periodo:
+        agregar("aviso", f"La fecha de pago ({_dia(pago)}) es anterior al cierre del mes", "Con esa fecha no se calcula interés por mora.",
+                "Si se paga en término, borrala. Si no, poné la fecha real de pago.")
+    for clase in sorted({m["clase"] for m in liq["movimientos"] if m["origen"] == "organismo" and m["tipo"] != "recaudacion"}):
+        fuera = [m for m in liq["movimientos"] if m["clase"] == clase and m["fecha"] and not m["fecha"].startswith(periodo)]
+        if fuera:
+            agregar("aviso", f"{clase.replace('_', ' ').upper()}: {len(fuera)} registro(s) con fecha de otro mes",
+                    "; ".join(f"{m['nombre'] or m['cuit']} {m['fecha'][8:]}/{m['fecha'][5:7]} {pesos(dec(m['importe']))}" for m in fuera[:5]) + ".",
+                    "Están sumados. Fijate si corresponden a este mes.")
 
     for clase, clase_arba in MISMO_DINERO.items():
         otro = sum((dec(m["importe"]) for m in liq["movimientos"] if m["clase"] == clase and m["impuesto"] == 902), CERO)
         arba = sum((dec(m["importe"]) for m in liq["movimientos"] if m["clase"] == clase_arba), CERO)
         if otro and arba and otro != arba:
             agregar("aviso", f"{clase.upper()} y ARBA informan recaudaciones distintas para Buenos Aires",
-                    f"{clase.upper()}: {pesos(otro)}. ARBA: {pesos(arba)}. Se usa la de ARBA.")
+                    f"{clase.upper()}: {pesos(otro)}. ARBA: {pesos(arba)}.", "Se usa lo de ARBA. Si el otro es el correcto, quitá el archivo de ARBA en Archivos.")
 
     sin_fila = {m["impuesto"] for m in liq["movimientos"] if m["origen"] == "organismo" and m["impuesto"] != "IVA"}
     sin_fila -= {f["codigo"] for f in iibb["filas"]}
     for codigo in sorted(sin_fila):
         agregar("aviso", f"Hay retenciones o percepciones de {nombre_jurisdiccion(codigo)}",
-                "Esa jurisdicción no está en la liquidación, así que no se están tomando.")
+                "Esa jurisdicción no está en la liquidación, así que no se están tomando.", "Agregala en Cálculo, Ingresos Brutos, si el cliente tributa ahí.")
 
     for c in cruces:
-        if c["solo_xubio"] or c["solo_organismo"]:
-            agregar("aviso", f"{c['titulo']}: Xubio y el organismo no coinciden",
-                    f"Xubio {pesos(c['total_xubio'])}, organismo {pesos(c['total_organismo'])}. Se liquida con lo informado por el organismo.")
+        organismo = c["titulo"].split("(")[-1].rstrip(")")
+        if c["agentes"]:
+            distintos = "; ".join(f"{a['nombre']}: Xubio {pesos(a['xubio'])}, {organismo} {pesos(a['organismo'])}" for a in c["agentes"][:4])
+            resto = f" y {len(c['agentes']) - 4} agentes más" if len(c["agentes"]) > 4 else ""
+            cuanto = f"hay {pesos(abs(c['diferencia']))} de diferencia" if abs(c["diferencia"]) > CENTAVO else "el total es el mismo, pero no los agentes"
+            agregar("aviso", f"{c['titulo']}: {cuanto}", f"{distintos}{resto}.",
+                    f"Se liquida con lo que informa {organismo} ({pesos(c['total_organismo'])}). "
+                    + ("Falta contabilizar en Xubio." if c["diferencia"] < -CENTAVO else f"Lo que está solo en Xubio no se descuenta hasta que {organismo} lo informe." if c["diferencia"] > CENTAVO else ""))
         else:
-            agregar("ok", f"{c['titulo']}: Xubio y el organismo coinciden")
+            agregar("ok", f"{c['titulo']}: Xubio y {organismo} coinciden ({pesos(c['total_organismo'])})")
 
     for nombre, asiento in zip(("IIBB", "IVA"), asientos):
         if asiento["balancea"]:
             agregar("ok", f"El asiento de {nombre} balancea")
         else:
-            agregar("error", f"El asiento de {nombre} no balancea", f"Debe {pesos(asiento['debe'])}, haber {pesos(asiento['haber'])}.")
-    return salida
+            agregar("error", f"El asiento de {nombre} no balancea", f"Debe {pesos(asiento['debe'])}, haber {pesos(asiento['haber'])}.", "Revisá los saldos y ajustes cargados a mano.")
+    return sorted(salida, key=lambda c: ("error", "aviso", "ok").index(c["nivel"]))
 
 
 CRUCES = [
@@ -351,5 +436,6 @@ def calcular(liq: dict) -> dict:
     return {
         "base": base, "ventas": ventas, "compras": compras, "iibb": iibb, "iva": iva,
         "asiento_iibb": asiento_iibb, "asiento_iva": asiento_iva, "cruces": cruces,
+        "faltan": faltantes(liq),
         "controles": _controles(liq, ventas, iibb, [asiento_iibb, asiento_iva], cruces),
     }

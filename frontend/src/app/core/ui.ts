@@ -1,6 +1,16 @@
 import { Component, ElementRef, Injectable, booleanAttribute, computed, inject, input, model, output, signal, viewChild } from '@angular/core';
 import { escribirNumero, leerNumero } from './formato';
 
+/** Guarda un archivo que llegó de la API con el nombre que corresponde. */
+export function guardarComo(archivo: Blob, nombre: string): void {
+  const url = URL.createObjectURL(archivo);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre.replace(/[\\/:*?"<>|]/g, '');
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 /** Mensajes cortos abajo a la derecha y la pregunta de confirmación. */
 @Injectable({ providedIn: 'root' })
 export class Avisos {

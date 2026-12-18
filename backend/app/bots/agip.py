@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
-from .comun import FalloBot, Pedido, contenido, esperar_red, navegador
+from playwright.sync_api import TimeoutError
+
+from .comun import FalloBot, Pedido, contenido, elegir_cuit, esperar_red, ir, navegador
 
 MESES = ("Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic")
+_SIN_DATOS = re.compile(r"no (?:se )?(?:encontr|hay|exist|registr|posee|tiene)|sin (?:datos|resultados|registros|movimientos)", re.I)
 
 
 def _elegir_mes(page, campo: str, pedido: Pedido) -> None:
@@ -26,11 +30,10 @@ def _elegir_mes(page, campo: str, pedido: Pedido) -> None:
     page.wait_for_timeout(1000)
 
 
-def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
-    archivos = []
-    with navegador() as page:
+def bajar(pedido: Pedido) -> None:
+    with navegador(pedido) as page:
         pedido.paso("Entrando con Clave Ciudad")
-        page.goto("https://claveciudad.agip.gob.ar/#", timeout=60000)
+        ir(page, pedido, "https://claveciudad.agip.gob.ar/#")
         esperar_red(page)
         page.click('a:has-text("Clave Ciudad")')
         page.wait_for_selector("input#cuit", state="visible")
@@ -39,18 +42,25 @@ def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
         page.click('a.btn-primary:has-text("Ingresar")')
 
         pedido.paso(f"Eligiendo el CUIT {pedido.cuit}")
-        page.wait_for_selector("select#cuit_representado", state="visible", timeout=60000)
-        page.wait_for_timeout(1000)
-        page.select_option("select#cuit_representado", value=pedido.cuit)
+        elegir_cuit(page, "select#cuit_representado", pedido.cuit, "AGIP")
         esperar_red(page)
         page.wait_for_timeout(2000)
 
         pedido.paso("Abriendo Gestión-AR")
         servicio = page.locator('div.contiene_servicio:has-text("Gestion-AR Agtes. de Recaudacion")')
-        servicio.first.wait_for(timeout=30000)
-        servicio.first.scroll_into_view_if_needed()
-        servicio.first.locator("a.learn-more").click(force=True)
-        page.wait_for_selector("input#fechaDesdeCo", timeout=30000)
+        for intento in (1, 2, 3):
+            pedido.seguir()
+            servicio.first.wait_for(timeout=30000)
+            servicio.first.scroll_into_view_if_needed()
+            servicio.first.locator("a.learn-more").click(force=True)
+            try:
+                page.wait_for_selector("input#fechaDesdeCo", timeout=20000)
+                break
+            except TimeoutError:
+                # Al elegir el cliente, AGIP vuelve a armar la lista: si justo se apretó, el clic se pierde.
+                if intento == 3 or not servicio.first.is_visible():
+                    raise
+                pedido.paso("AGIP no abrió Gestión-AR: se vuelve a apretar")
         page.wait_for_timeout(2000)
 
         pedido.paso(f"Consultando {pedido.mes}/{pedido.anio}")
@@ -60,20 +70,29 @@ def bajar(pedido: Pedido) -> list[tuple[str, bytes]]:
         page.wait_for_selector("#divConsultado", timeout=30000)
         page.wait_for_timeout(3000)
 
-        for solapa in ("Retenciones", "Percepciones"):
-            link = page.locator(f'#divConsultado a:has-text("{solapa}")').first
+        solapas = {s: page.locator(f'#divConsultado a:has-text("{s}")').first for s in ("Retenciones", "Percepciones")}
+        # AGIP muestra solo las solapas con movimientos; las otras quedan escondidas.
+        a_la_vista = [s for s, link in solapas.items() if link.is_visible()]
+        for solapa, link in solapas.items():
+            if a_la_vista and solapa not in a_la_vista:
+                pedido.paso(f"Sin {solapa.lower()} en el mes")
+                pedido.sin_datos.add("agip_ret" if solapa == "Retenciones" else "agip_per")
+                continue
             if not link.count():
-                pedido.paso(f"No aparece la solapa {solapa}")
+                pedido.problemas.append(f"AGIP no mostró la solapa {solapa}.")
                 continue
             link.evaluate("n => n.click()")
             page.wait_for_timeout(3000)
             boton = page.locator('a:has-text("Descargar Excel"):visible').first
             if not boton.count():
-                pedido.paso(f"No ofrece el Excel de {solapa}: puede no haber en el mes")
+                texto = " ".join(page.locator("#divConsultado").inner_text().split())
+                if _SIN_DATOS.search(texto):
+                    pedido.paso(f"Sin {solapa.lower()} en el mes")
+                    pedido.sin_datos.add("agip_ret" if solapa == "Retenciones" else "agip_per")
+                else:
+                    pedido.problemas.append(f"AGIP no ofreció el Excel de {solapa} ni avisó que no hay. Decía: «{texto[:160]}».")
                 continue
             with page.expect_download(timeout=60000) as descarga:
                 boton.click()
             nombre, datos = contenido(descarga.value)
-            archivos.append((f"AGIP - {solapa} - {nombre}", datos))
-            pedido.paso(f"Bajado el Excel de {solapa}")
-    return archivos
+            pedido.bajado(f"AGIP - {solapa} - {nombre}", datos, f"Excel de {solapa}")

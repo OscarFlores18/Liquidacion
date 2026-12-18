@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import uuid
 from datetime import date, datetime
 from pathlib import Path
 
 from . import calculo
+from .periodos import mes_anterior
 
 DATOS = Path(os.environ.get("LIQUIDACION_DATOS") or Path(__file__).resolve().parents[1] / "datos")
 # Los bots escriben desde otro hilo: leer, cambiar y guardar va siempre con el candado.
@@ -92,6 +94,7 @@ def liquidacion(id_: str) -> dict:
 def guardar_liquidacion(liq: dict) -> dict:
     liq["modificada"] = datetime.now().isoformat(timespec="seconds")
     _escribir(_ruta(liq["id"]), liq)
+    _limpiar_originales(liq)
     return liq
 
 
@@ -99,11 +102,7 @@ def borrar_liquidacion(id_: str) -> None:
     with candado:
         liquidacion(id_)
         _ruta(id_).unlink()
-
-
-def mes_anterior(periodo: str) -> str:
-    anio, mes = map(int, periodo.split("-"))
-    return f"{anio - 1}-12" if mes == 1 else f"{anio}-{mes - 1:02d}"
+        shutil.rmtree(_carpeta_originales(id_), ignore_errors=True)
 
 
 def saldos_del_mes_anterior(cliente_id: str, periodo: str) -> dict | None:
@@ -119,6 +118,22 @@ def saldos_del_mes_anterior(cliente_id: str, periodo: str) -> dict | None:
     }
 
 
+def nueva(id_: str, cliente_: dict, periodo: str, previos: dict | None = None) -> dict:
+    """Una liquidación vacía, sin guardar."""
+    previos = previos or {"iibb": {}, "saldo_tecnico": 0.0, "saldo_libre": 0.0}
+    return {
+        "id": id_, "cliente_id": cliente_.get("id", ""), "cliente": cliente_["nombre"], "cuit": cliente_["cuit"],
+        "categoria": cliente_.get("categoria", "ri"), "periodo": periodo, "vencimiento": None, "fecha_pago": None,
+        "jurisdicciones": [{**j, "ajuste_base": 0.0, "saldo_anterior": previos["iibb"].get(str(j["codigo"]), 0.0)}
+                           for j in cliente_["jurisdicciones"]],
+        "transporte": {"base": 0.0, "alicuota": 2.0},
+        "iva": {"ajuste_cf": 0.0, "saldo_tecnico": previos["saldo_tecnico"],
+                "saldo_libre": previos["saldo_libre"], "compensaciones": 0.0},
+        "comprobantes": {"ventas": [], "compras": []}, "movimientos": [], "archivos": [], "avisos": [],
+        "creada": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
 def crear_liquidacion(cliente_id: str, periodo: str) -> dict:
     """Arranca con los coeficientes del cliente y los saldos con que cerró el mes anterior."""
     with candado:
@@ -126,18 +141,7 @@ def crear_liquidacion(cliente_id: str, periodo: str) -> dict:
         id_ = f"{cliente_id}_{periodo}"
         if _ruta(id_).exists():
             raise ValueError("Ese mes ya está creado para el cliente.")
-        previos = saldos_del_mes_anterior(cliente_id, periodo) or {"iibb": {}, "saldo_tecnico": 0.0, "saldo_libre": 0.0}
-        return guardar_liquidacion({
-            "id": id_, "cliente_id": cliente_id, "cliente": datos["nombre"], "cuit": datos["cuit"],
-            "categoria": datos.get("categoria", "ri"), "periodo": periodo, "vencimiento": None, "fecha_pago": None,
-            "jurisdicciones": [{**j, "ajuste_base": 0.0, "saldo_anterior": previos["iibb"].get(str(j["codigo"]), 0.0)}
-                               for j in datos["jurisdicciones"]],
-            "transporte": {"base": 0.0, "alicuota": 2.0},
-            "iva": {"ajuste_cf": 0.0, "saldo_tecnico": previos["saldo_tecnico"],
-                    "saldo_libre": previos["saldo_libre"], "compensaciones": 0.0},
-            "comprobantes": {"ventas": [], "compras": []}, "movimientos": [], "archivos": [], "avisos": [],
-            "creada": datetime.now().isoformat(timespec="seconds"),
-        })
+        return guardar_liquidacion(nueva(id_, datos, periodo, saldos_del_mes_anterior(cliente_id, periodo)))
 
 
 def liquidaciones() -> list[dict]:
@@ -154,11 +158,41 @@ def liquidaciones() -> list[dict]:
             "iibb_a_favor": r["iibb"]["total"]["a_favor"], "iva_a_pagar": r["iva"]["a_pagar"],
             "iva_a_favor": r["iva"]["saldo_tecnico"] + r["iva"]["saldo_libre"],
             "pendientes": sum(c["nivel"] != "ok" for c in r["controles"]),
+            "faltan": len(r["faltan"]),
         })
     return sorted(salida, key=lambda x: (x["periodo"], x["modificada"]), reverse=True)
 
 
-def incorporar(liq: dict, nombre: str, lectura) -> dict:
+def _carpeta_originales(id_: str) -> Path:
+    return DATOS / "originales" / _ruta(id_).stem
+
+
+def guardar_original(liq: dict, nombre: str, contenido: bytes) -> str:
+    """Guarda el archivo como vino, para poder mirarlo después. Devuelve su nombre en el disco."""
+    limpio = "".join(c for c in Path(nombre).name if c.isalnum() or c in "._- ").strip()[-120:]
+    interno = f"{uuid.uuid4().hex[:8]}_{limpio}"
+    carpeta = _carpeta_originales(liq["id"])
+    carpeta.mkdir(parents=True, exist_ok=True)
+    (carpeta / interno).write_bytes(contenido)
+    return interno
+
+
+def original(liq: dict, clase: str) -> tuple[str, bytes] | None:
+    """(nombre, contenido) del archivo con el que se cargó esa clase, si se guardó."""
+    interno = next((a.get("original") for a in liq["archivos"] if a["clase"] == clase), None)
+    ruta = _carpeta_originales(liq["id"]) / interno if interno else None
+    return (interno.split("_", 1)[1], ruta.read_bytes()) if ruta and ruta.is_file() else None
+
+
+def _limpiar_originales(liq: dict) -> None:
+    """Borra las copias que ya no corresponden a nada cargado."""
+    en_uso = {a.get("original") for a in liq["archivos"]}
+    for ruta in _carpeta_originales(liq["id"]).glob("*"):
+        if ruta.name not in en_uso:
+            ruta.unlink(missing_ok=True)
+
+
+def incorporar(liq: dict, nombre: str, lectura, original: str | None = None) -> dict:
     """Suma lo leído de un archivo. Cada clase reemplaza a la misma clase anterior."""
     for libro in ("ventas", "compras"):
         if libro in lectura.clases:
@@ -168,7 +202,7 @@ def incorporar(liq: dict, nombre: str, lectura) -> dict:
     liq["archivos"] = [a for a in liq["archivos"] if a["clase"] not in lectura.clases]
     for clase in sorted(lectura.clases):
         cantidad = len(getattr(lectura, clase)) if clase in ("ventas", "compras") else sum(m["clase"] == clase for m in lectura.movimientos)
-        liq["archivos"].append({"clase": clase, "nombre": nombre, "cantidad": cantidad, "cargado": ahora})
+        liq["archivos"].append({"clase": clase, "nombre": nombre, "cantidad": cantidad, "cargado": ahora, "original": original})
     liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] != nombre] + [{"archivo": nombre, "texto": t} for t in lectura.avisos]
     return liq
 
@@ -181,6 +215,32 @@ def quitar(liq: dict, clase: str) -> dict:
     nombres = {a["nombre"] for a in liq["archivos"]}
     liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] in nombres]
     return liq
+
+
+def aplicar_ddjj(liq: dict, ddjj: dict[int, dict[str, float]]) -> tuple[list[str], list[str]]:
+    """Toma el saldo a favor de la última DDJJ de SIFERE. Devuelve lo que cargó y lo que no pudo."""
+    anterior, este = mes_anterior(liq["periodo"]).replace("-", ""), liq["periodo"].replace("-", "")
+    hecho, problemas = [], []
+    sifere = liq.setdefault("sifere", {"anterior": {}, "presentado": {}})
+    sifere["consultado"] = datetime.now().isoformat(timespec="seconds")
+    for j in liq["jurisdicciones"]:
+        codigo = int(j["codigo"])
+        if codigo not in ddjj:
+            continue
+        nombre, meses = calculo.nombre_jurisdiccion(codigo), ddjj[codigo]
+        sifere["presentado"].pop(str(codigo), None)
+        sifere["anterior"].pop(str(codigo), None)
+        if este in meses:
+            sifere["presentado"][str(codigo)] = meses[este]
+        if anterior not in meses:
+            problemas.append(f"En SIFERE no figura la declaración de {anterior[4:]}/{anterior[:4]} de {nombre}: el saldo anterior quedó como estaba.")
+            continue
+        saldo, antes = max(meses[anterior], 0.0), float(j.get("saldo_anterior") or 0)
+        sifere["anterior"][str(codigo)] = saldo
+        j["saldo_anterior"] = saldo
+        hecho.append(f"saldo a favor de {nombre} {calculo.pesos(calculo.dec(saldo))}"
+                     + (f" (decía {calculo.pesos(calculo.dec(antes))})" if abs(antes - saldo) > 0.005 else ""))
+    return hecho, problemas
 
 
 def aplicar_papel(liq: dict, papel: dict) -> dict:
