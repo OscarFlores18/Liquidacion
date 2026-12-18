@@ -19,7 +19,7 @@ api = TestClient(app)
 
 def liquidacion(**cambios):
     base = {
-        "periodo": "2026-10", "vencimiento": None, "fecha_pago": None, "archivos": [], "movimientos": [],
+        "periodo": "2026-10", "vencimiento": None, "archivos": [], "movimientos": [],
         "jurisdicciones": [{"codigo": 901, "coeficiente": 0.6, "alicuota": 3}, {"codigo": 902, "coeficiente": 0.4, "alicuota": 1.5}],
         "transporte": {"base": 0, "alicuota": 2}, "iva": {},
         "comprobantes": {"ventas": [comprobante(100000, 21000)], "compras": [comprobante(40000, 8400)]},
@@ -74,12 +74,6 @@ def test_sircreb_y_arba_son_el_mismo_dinero():
         movimiento("arba_banc", 902, 200, "recaudacion"), movimiento("sircreb", 902, 200, "recaudacion"),
         movimiento("sircreb", 901, 80, "recaudacion")]))
     assert [f["recaudaciones"] for f in r["iibb"]["filas"]] == [80, 200]
-
-
-def test_interes_por_mora():
-    r = calculo.calcular(liquidacion(vencimiento="2026-11-13", fecha_pago="2026-11-23"))
-    assert r["iibb"]["dias_mora"] == 10
-    assert r["iibb"]["filas"][1]["interes"] == 3  # 600 × 0,0005 × 10
 
 
 def test_controles_avisan_lo_que_esta_mal():
@@ -272,7 +266,7 @@ def test_monotributista_tributa_sobre_el_total():
     r = calculo.calcular(liquidacion(categoria="mono"))
     assert r["base"] == 121000 and r["iibb"]["filas"][0]["imponible"] == 72600
     liq = importar()
-    manual = {k: liq[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento", "fecha_pago")} | {"categoria": "mono"}
+    manual = {k: liq[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento")} | {"categoria": "mono"}
     assert api.put(f"/api/liquidaciones/{liq['id']}/manual", json=manual).json()["resultado"]["base"] == 121000
     h = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/liquidaciones/{liq['id']}/excel").content))["Liq 102026"]
     assert h["B8"].value == "='Ventas 102026'!V8"
@@ -286,7 +280,7 @@ def test_el_papel_de_otro_cliente_no_entra():
 
 def test_el_mes_siguiente_arranca_con_los_saldos():
     liq = importar()
-    manual = {k: liq[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento", "fecha_pago")}
+    manual = {k: liq[k] for k in ("jurisdicciones", "transporte", "iva", "vencimiento")}
     manual["iva"] = {**manual["iva"], "saldo_tecnico": 20000}
     manual["jurisdicciones"][0]["saldo_anterior"] = 5000
     cambiada = api.put(f"/api/liquidaciones/{liq['id']}/manual", json=manual).json()
@@ -568,7 +562,7 @@ def test_sin_los_archivos_no_hay_excel():
 
 
 @pytest.mark.parametrize("cambios", [
-    {}, {"categoria": "mono"}, {"vencimiento": "2026-11-13", "fecha_pago": "2026-11-23"},
+    {}, {"categoria": "mono"},
     {"iva": {"ajuste_cf": 3.5, "saldo_tecnico": 900, "saldo_libre": 40, "compensaciones": 15}},
     {"iva": {"ajuste_cf": 0, "saldo_tecnico": 90000, "saldo_libre": 40, "compensaciones": 0}},
     {"transporte": {"base": 250.55, "alicuota": 2}},
@@ -591,8 +585,7 @@ def test_la_hoja_liq_da_lo_mismo_que_el_calculo(cambios):
     igual("E47", r["iva"]["debito"])
     igual("E52", r["iva"]["credito"])
     igual("E63", r["iva"]["saldo_tecnico"] + r["iva"]["saldo_libre"] - r["iva"]["a_pagar"])
-    if cambios.get("fecha_pago"):
-        igual("T39", r["iibb"]["total"]["interes"])
+    assert not [ref for ref in v if ref[0] > "P"] and "PAGO FUERA DE TERMINO" not in v.values()  # termina en la P
     totales = [ref[1:] for ref, x in v.items() if ref[0] == "J" and x == "TOTAL"]
     assert len(totales) == 2
     for f in totales:

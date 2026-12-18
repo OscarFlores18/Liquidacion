@@ -64,7 +64,6 @@ export interface Manual {
   transporte: { base: number; alicuota: number };
   iva: { ajuste_cf: number; saldo_tecnico: number; saldo_libre: number; compensaciones: number };
   vencimiento: string | null;
-  fecha_pago: string | null;
 }
 
 export interface TotalLibro {
@@ -89,7 +88,6 @@ export interface TotalesIibb {
   saldo_anterior: number;
   a_pagar: number;
   a_favor: number;
-  interes: number;
 }
 
 export interface FilaIibb extends TotalesIibb {
@@ -136,7 +134,7 @@ export interface Resultado {
   base: number;
   ventas: TotalLibro;
   compras: TotalLibro;
-  iibb: { filas: FilaIibb[]; total: TotalesIibb; dias_mora: number };
+  iibb: { filas: FilaIibb[]; total: TotalesIibb };
   iva: {
     debito: number;
     credito: number;

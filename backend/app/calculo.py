@@ -8,7 +8,6 @@ Los importes se calculan con Decimal y se redondean a centavos.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 JURISDICCIONES = {
@@ -17,16 +16,6 @@ JURISDICCIONES = {
     911: "La Pampa", 912: "La Rioja", 913: "Mendoza", 914: "Misiones", 915: "Neuquén",
     916: "Río Negro", 917: "Salta", 918: "San Juan", 919: "San Luis", 920: "Santa Cruz",
     921: "Santa Fe", 922: "Santiago del Estero", 923: "Tierra del Fuego", 924: "Tucumán",
-}
-
-# Interés diario por pago fuera de término: los de la columna R del FO 04-03.
-TASA_DIARIA = {
-    901: "0.000666666667", 902: "0.0005", 903: "0.0005", 904: "0.00083", 905: "0.000666666667",
-    906: "0.000666666667", 907: "0.000466666667", 908: "0.000666666667", 909: "0.000333333333",
-    910: "0.000666666667", 911: "0.0006", 912: "0.0007", 913: "0.000666666667",
-    914: "0.000666666667", 915: "0.000656666667", 916: "0.00066", 917: "0.0005", 918: "0.001",
-    919: "0.00067", 920: "0.0006", 921: "0.000666666667", 922: "0.000666666667", 923: "0.0005",
-    924: "0.000666666667",
 }
 
 # Adicionales del FO 04-03: San Juan, 20 % del impuesto; Tierra del Fuego, 0,5 % de la base.
@@ -163,7 +152,7 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
 # --- IIBB ------------------------------------------------------------------------
 
 
-def _iibb(liq: dict, base: Decimal, creditos: dict, dias: int) -> dict:
+def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     transporte = dec(liq.get("transporte", {}).get("base"))
     alicuota_transporte = dec(liq.get("transporte", {}).get("alicuota"))
     filas = []
@@ -191,12 +180,10 @@ def _iibb(liq: dict, base: Decimal, creditos: dict, dias: int) -> dict:
             "impuesto": impuesto, "adicional": adicional, "retenciones": retenciones,
             "percepciones": percepciones, "recaudaciones": recaudaciones, "saldo_anterior": anterior,
             "a_pagar": a_pagar, "a_favor": max(-saldo, CERO),
-            "interes": redondear(a_pagar * dec(TASA_DIARIA.get(codigo)) * dias),
         })
     columnas = ("coeficiente", "imponible", "ajuste_base", "base_transporte", "neto", "impuesto", "adicional",
-                "retenciones", "percepciones", "recaudaciones", "saldo_anterior", "a_pagar", "a_favor", "interes")
-    return {"filas": filas, "dias_mora": dias,
-            "total": {c: sum((f[c] for f in filas), CERO) for c in columnas}}
+                "retenciones", "percepciones", "recaudaciones", "saldo_anterior", "a_pagar", "a_favor")
+    return {"filas": filas, "total": {c: sum((f[c] for f in filas), CERO) for c in columnas}}
 
 
 # --- IVA -------------------------------------------------------------------------
@@ -418,20 +405,13 @@ def es_monotributista(liq: dict) -> bool:
     return liq.get("categoria") == "mono"
 
 
-def dias_de_mora(liq: dict) -> int:
-    vencimiento, pago = liq.get("vencimiento"), liq.get("fecha_pago")
-    if not vencimiento or not pago:
-        return 0
-    return max((date.fromisoformat(pago) - date.fromisoformat(vencimiento)).days, 0)
-
-
 def calcular(liq: dict) -> dict:
     ventas = _totales_libro(liq["comprobantes"]["ventas"])
     compras = _totales_libro(liq["comprobantes"]["compras"])
     creditos = _creditos(liq["movimientos"])
     # El monotributista no discrimina IVA: su base es el total facturado.
     base = ventas["total"] if es_monotributista(liq) else ventas["neto"]
-    iibb = _iibb(liq, base, creditos, dias_de_mora(liq))
+    iibb = _iibb(liq, base, creditos)
     iva = _iva(liq, ventas, compras, creditos)
     asiento_iibb, asiento_iva = _asiento_iibb(iibb), _asiento_iva(iva, compras)
     # Sin el informe de Xubio no hay contra qué cruzar: no se avisa que «falta» todo.

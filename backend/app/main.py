@@ -128,11 +128,10 @@ class Manual(BaseModel):
     transporte: Transporte
     iva: Iva
     vencimiento: str | None = None
-    fecha_pago: str | None = None
 
     _repetidas = field_validator("jurisdicciones")(_sin_repetidas)
 
-    @field_validator("vencimiento", "fecha_pago")
+    @field_validator("vencimiento")
     @classmethod
     def _fecha(cls, valor: str | None) -> str | None:
         if not almacen.fecha_valida(valor or None):

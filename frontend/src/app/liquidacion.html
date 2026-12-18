@@ -262,7 +262,6 @@
                 <th>Jurisdicción</th><th class="num">Coeficiente</th><th class="num">Imponible</th><th class="num">Ajuste de base</th>
                 <th class="num">Alícuota %</th><th class="num">Impuesto</th><th class="num">Retenciones</th><th class="num">Percepciones</th>
                 <th class="num">Recaud. bancaria</th><th class="num">A favor anterior</th><th class="num">A pagar</th><th class="num">A favor</th>
-                @if (r.iibb.dias_mora) { <th class="num">Interés</th> }
                 <th><span class="sr-only">Quitar</span></th>
               </tr>
             </thead>
@@ -283,10 +282,9 @@
                   <td class="num"><app-importe [etiqueta]="'Saldo a favor anterior de ' + f.nombre" [valor]="j.saldo_anterior" (cambio)="cambiarFila(f.codigo, { saldo_anterior: $event })" /></td>
                   <td class="num"><strong>{{ f.a_pagar | importe }}</strong></td>
                   <td class="num lq-favor">{{ f.a_favor | importe }}</td>
-                  @if (r.iibb.dias_mora) { <td class="num">{{ f.interes | importe }}</td> }
                   <td><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarJurisdiccion(f.codigo)" [attr.aria-label]="'Quitar ' + f.nombre" title="Quitar">✕</button></td>
                 </tr>
-              } } @empty { <tr><td colspan="14" class="mf-vacio">Agregá las jurisdicciones del cliente.</td></tr> }
+              } } @empty { <tr><td colspan="13" class="mf-vacio">Agregá las jurisdicciones del cliente.</td></tr> }
             </tbody>
             <tfoot>
               <tr>
@@ -296,15 +294,11 @@
                 <td class="num">{{ r.iibb.total.percepciones | importe }}</td><td class="num">{{ r.iibb.total.recaudaciones | importe }}</td>
                 <td class="num">{{ r.iibb.total.saldo_anterior | importe }}</td><td class="num">{{ r.iibb.total.a_pagar | importe }}</td>
                 <td class="num lq-favor">{{ r.iibb.total.a_favor | importe }}</td>
-                @if (r.iibb.dias_mora) { <td class="num">{{ r.iibb.total.interes | importe }}</td> }
                 <td></td>
               </tr>
             </tfoot>
           </table>
         </div>
-        @if (r.iibb.dias_mora) {
-          <p class="mf-ayuda mt-3">Interés por {{ r.iibb.dias_mora }} días de mora, con las tasas diarias que trae el FO 04-03. Confirmá que sigan vigentes.</p>
-        }
       </section>
     }
 

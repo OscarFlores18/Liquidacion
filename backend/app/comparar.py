@@ -164,7 +164,7 @@ def lado_a_lado(liq: dict, filas: list[list]) -> dict:
                 iguales += 1
                 continue
             if f in mia.filas_ocultas:
-                if rota or f > 38 or c in (8, 18):  # una alícuota sola, sin base, no cambia nada
+                if rota or f > 38 or c == 8:  # una alícuota sola, sin base, no cambia nada
                     continue
                 mia.filas_ocultas.discard(f)  # un dato que no coincide no puede quedar escondido
             diferencias.append({"ref": f"{get_column_letter(c)}{f}", "titulo": _rotulo(mia, f, c), "pagina": propio, "excel": valor, "formato": x.formato})

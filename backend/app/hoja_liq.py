@@ -1,7 +1,7 @@
 """La hoja «Liq» del FO 04-03: las mismas celdas, rótulos, colores y filas ocultas que la planilla del estudio.
 
-Las cuentas son las de la planilla. Solo se aparta donde la original tiene una
-fórmula rota: el interés de Buenos Aires (#REF!) y los dos asientos, que no balanceaban.
+Las cuentas son las de la planilla. Se aparta en los dos asientos, que en la original no
+balancean, y en que no lleva el bloque «Pago fuera de término» del costado.
 """
 
 from __future__ import annotations
@@ -9,11 +9,11 @@ from __future__ import annotations
 from datetime import date
 
 from .borrador import Hoja
-from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, TASA_DIARIA, dias_de_mora, es_monotributista
+from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista
 
 FILA_JURISDICCION = {901: 14, 902: 16, **{c: 17 + i for i, c in enumerate(range(903, 925))}}
 _ROTULOS = {901: "901-CABA", 902: "902-BUENOS AIRES (*)", 922: "922-SGO. DEL ESTERO", 923: "923-T.DEL FUEGO A.I.A.S."}
-_ANCHOS = [19.25, 22.38, 14.75, 14.38, 14.75, 13, 14.75, 9, 28.88, 11.63, 13.75, 14.75, 14.13, 15.25, 14.75, 17.25, 19.38, 10.63, 11.88, 11.63, 13, 10.13]
+_ANCHOS = [19.25, 22.38, 14.75, 14.38, 14.75, 13, 14.75, 9, 28.88, 11.63, 13.75, 14.75, 14.13, 15.25, 14.75, 17.25]
 _CORTOS = {901: "CABA", 902: "PROV BS AS"}
 
 
@@ -27,7 +27,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     h = Hoja(f"Liq {liq['periodo'][5:]}{liq['periodo'][:4]}", _ANCHOS, letra=10)
     codigos = [int(j["codigo"]) for j in liq["jurisdicciones"]]
     por_codigo = {int(j["codigo"]): j for j in liq["jurisdicciones"]}
-    mora, mono = dias_de_mora(liq), es_monotributista(liq)
+    mono = es_monotributista(liq)
 
     h.poner("A1", None, "lcaja", hasta="B3")
     h.poner("C1", "Papeles de trabajo de Liquidación de IVA e IIBB", "ltitulo", hasta="O3")
@@ -57,15 +57,10 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         h.poner("C8", "Monotributista: la base es el total facturado")
 
     # --- IIBB
-    h.poner("S11", "PAGO FUERA DE TERMINO", "lnegrita")
-    h.poner("U11", "Fecha de pago", "lnegrita")
-    h.poner("V11", date.fromisoformat(liq["fecha_pago"]) if liq.get("fecha_pago") else None, formato="fecha")
     h.poner("A12", "LIQUIDACIÓN IIBB", "lnegrita")
     for i, texto in enumerate(("Jurisdicción", "COEFICIENTE", "IMPONIBLE", "SIN COEFICIENTE", "NETO", "IVA", "TOTAL", "ALICUOTA", "IMPUESTO", "RETENCIONES",
                                "PERCEPCIONES", "RECAUDAC BCRIA", "A PAGAR", "A FAVOR", "A FAVOR ANT", "Pago")):
         h.poner(f"{chr(65 + i)}13", texto, "lcab")
-    h.poner("R13", "Dias", "centro")
-    h.poner("S13", mora, "centro", "cant")
     transporte = liq["transporte"]
     for codigo, f in FILA_JURISDICCION.items():
         j = por_codigo.get(codigo, {})
@@ -88,11 +83,6 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         h.poner(f"M{f}", f"=MAX({saldo},0)", formato="importe")
         h.poner(f"N{f}", f"=MIN({saldo},0)", formato="importe")
         h.poner(f"O{f}", j.get("saldo_anterior", 0), "lamarillo", "dos")
-        if codigo > 902:
-            h.poner(f"Q{f}", _rotulo(codigo))
-        h.poner(f"R{f}", float(TASA_DIARIA[codigo]), formato="gral")
-        h.poner(f"S{f}", f"=M{f}", formato="dos")
-        h.poner(f"T{f}", f"=ROUND(S{f}*R{f}*S13,2)", formato="dos")
     h.poner("A15", "901-CABA", "lamarillo")
     h.poner("B15", "Tpte Automotor Cargas NCP")
     h.poner("C15", "=C41", formato="dos")
@@ -102,11 +92,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         h.poner(f"E{f}", f"=C{f}+D{f}", formato="dos")
         h.poner(f"F{f}", f"=ROUND(E{f}*0.21,2)", formato="dos")
         h.poner(f"G{f}", f"=E{f}+F{f}", formato="dos")
-    h.poner("R39", "TOTAL")
-    for col in "ST":
-        h.poner(f"{col}39", f"=SUM({col}14:{col}38)", "suma", "dos")
-    if not mora:
-        h.filas_ocultas.add(39)
+    h.filas_ocultas.add(39)
     h.poner("A40", transporte["base"], formato="dos")
     for col in "BCDEFGIJKLMNO":
         h.poner(f"{col}40", f"=SUM({col}14:{col}38)", "suma", "coef" if col == "B" else "importe")

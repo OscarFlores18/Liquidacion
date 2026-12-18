@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { Component, inject, input, output, signal } from '@angular/core';
 import { Api } from './core/api';
 import { CuitPipe, FechaPipe, ImportePipe, PeriodoPipe } from './core/formato';
 import { Comparacion, Liquidacion, Manual } from './core/modelos';
@@ -12,22 +12,17 @@ import { DosHojas } from './dos-hojas';
   template: `
     <section class="mf-panel">
       <div class="mf-panel-titulo">
-        @if (liq()) {
-          <h2>Comparar con tu Excel</h2>
-          <div class="ps-partes" role="group" aria-label="Con qué se arma la hoja de la página">
-            <button type="button" [attr.aria-pressed]="!solo()" [disabled]="ocupada()" (click)="elegir(false)">Con lo cargado en la página</button>
-            <button type="button" [attr.aria-pressed]="solo()" [disabled]="ocupada()" (click)="elegir(true)">Solo con los datos del Excel</button>
-          </div>
-        } @else {
-          <h2>Probar: armar la Liq solo con un Excel</h2>
-          <span class="mf-sub">Toma sus ventas, compras y percepciones, arma la hoja desde cero y la pone al lado de la tuya. No guarda nada</span>
-        }
+        <h2>Comparar con tu Excel</h2>
+        <div class="ps-partes" role="group" aria-label="Con qué se arma la hoja de la página">
+          <button type="button" [attr.aria-pressed]="!solo()" [disabled]="ocupada()" (click)="elegir(false)">Con lo cargado en la página</button>
+          <button type="button" [attr.aria-pressed]="solo()" [disabled]="ocupada()" (click)="elegir(true)">Solo con los datos del Excel</button>
+        </div>
         <div class="mf-filtros">
           @if (c()) {
             @if (c()!.prueba) { <button type="button" class="mf-btn mf-btn-chico" [disabled]="ocupada()" (click)="bajar()">Descargar el Excel armado</button> }
             <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [disabled]="ocupada()" (click)="cerrar()">Usar otro Excel</button>
           }
-          @if (liq()) { <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" (click)="volver.emit()">← Volver a la hoja</button> }
+          <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" (click)="volver.emit()">← Volver a la hoja</button>
         </div>
       </div>
       @if (falla()) { <div class="mf-aviso mf-aviso-error cp-sep" role="alert">{{ falla() }}</div> }
@@ -107,8 +102,7 @@ import { DosHojas } from './dos-hojas';
   `,
 })
 export class Comparador {
-  /** Sin liquidación solo se puede armar con los datos del Excel. */
-  readonly liq = input<Liquidacion | null>(null);
+  readonly liq = input.required<Liquidacion>();
   readonly volver = output<void>();
   readonly manual = output<Partial<Manual>>();
   readonly reemplazada = output<Liquidacion>();
@@ -118,8 +112,8 @@ export class Comparador {
   protected readonly c = signal<Comparacion | null>(null);
   protected readonly falla = signal('');
   protected readonly ocupada = signal(false);
-  private readonly pedida = signal(false);
-  protected readonly solo = computed(() => this.pedida() || !this.liq());
+  /** Armar la hoja solo con los datos del Excel, sin lo cargado en la página. */
+  protected readonly solo = signal(false);
   private archivo?: File;
 
   protected iguales(): boolean {
@@ -137,8 +131,8 @@ export class Comparador {
   }
 
   protected elegir(solo: boolean): void {
-    if (solo === this.pedida()) return;
-    this.pedida.set(solo);
+    if (solo === this.solo()) return;
+    this.solo.set(solo);
     this.c.set(null);
     if (this.archivo) void this.comparar(this.archivo);
   }
@@ -160,7 +154,7 @@ export class Comparador {
     this.ocupada.set(true);
     this.falla.set('');
     try {
-      this.c.set(await (this.solo() ? this.api.probar(archivo) : this.api.comparar(this.liq()!.id, archivo)));
+      this.c.set(await (this.solo() ? this.api.probar(archivo) : this.api.comparar(this.liq().id, archivo)));
     } catch (e) {
       this.c.set(null);
       this.falla.set((e as Error).message);
@@ -182,7 +176,7 @@ export class Comparador {
     if (!si) return;
     this.ocupada.set(true);
     try {
-      this.reemplazada.emit(await this.api.cargar(this.liq()!.id, [this.archivo!]));
+      this.reemplazada.emit(await this.api.cargar(this.liq().id, [this.archivo!]));
       await this.comparar(this.archivo!);
     } catch (e) {
       this.avisos.error(e);
