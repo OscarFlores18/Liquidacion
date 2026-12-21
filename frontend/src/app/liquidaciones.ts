@@ -92,8 +92,8 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
                           <span class="mf-tenue block text-xs">Modificada el {{ l.modificada.slice(0, 10) | fecha }}</span>
                         } @else {
                           <span class="in-saldos">
-                            <span class="in-saldo" [class.in-favor]="!l.iibb_a_pagar"><span>IIBB {{ l.iibb_a_pagar ? 'a pagar' : 'a favor' }}</span> <strong>$ {{ l.iibb_a_pagar || l.iibb_a_favor | importe }}</strong></span>
-                            <span class="in-saldo" [class.in-favor]="ivaAFavor(l)"><span>IVA {{ ivaAFavor(l) ? 'a favor' : 'a pagar' }}</span> <strong>$ {{ l.iva_a_pagar || l.iva_a_favor | importe }}</strong></span>
+                            <span class="in-saldo in-iibb" [class.in-favor]="!l.iibb_a_pagar"><span>IIBB {{ l.iibb_a_pagar ? 'a pagar' : 'a favor' }}</span> <strong>$ {{ l.iibb_a_pagar || l.iibb_a_favor | importe }}</strong></span>
+                            <span class="in-saldo in-iva" [class.in-favor]="ivaAFavor(l)"><span>IVA {{ ivaAFavor(l) ? 'a favor' : 'a pagar' }}</span> <strong>$ {{ l.iva_a_pagar || l.iva_a_favor | importe }}</strong></span>
                           </span>
                         }
                       </span>
@@ -144,8 +144,8 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
             @if (!a.faltan) {
               <dl class="in-montos">
                 <div><dt>Base imponible</dt><dd>{{ a.base | importe }}</dd></div>
-                <div><dt>{{ a.iibb_a_pagar ? 'IIBB a pagar' : 'IIBB a favor' }}</dt><dd [class.lq-favor]="!a.iibb_a_pagar">{{ a.iibb_a_pagar || a.iibb_a_favor | importe }}</dd></div>
-                <div><dt>{{ ivaAFavor(a) ? 'IVA a favor' : 'IVA a pagar' }}</dt><dd [class.lq-favor]="ivaAFavor(a)">{{ a.iva_a_pagar || a.iva_a_favor | importe }}</dd></div>
+                <div><dt>{{ a.iibb_a_pagar ? 'IIBB a pagar' : 'IIBB a favor' }}</dt><dd class="in-iibb" [class.lq-favor]="!a.iibb_a_pagar">{{ a.iibb_a_pagar || a.iibb_a_favor | importe }}</dd></div>
+                <div><dt>{{ ivaAFavor(a) ? 'IVA a favor' : 'IVA a pagar' }}</dt><dd class="in-iva" [class.lq-favor]="ivaAFavor(a)">{{ a.iva_a_pagar || a.iva_a_favor | importe }}</dd></div>
               </dl>
             }
           }

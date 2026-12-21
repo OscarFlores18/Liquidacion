@@ -249,6 +249,8 @@ def _firma(nombres: list[str]) -> str | None:
     for clase in ("sircreb", "sirtac"):
         if {"codigo", f"importe {clase}"} <= n:
             return clase
+    if {"jurisdiccion", "monto retenido"} <= n:
+        return "sircreb_tabla"
     if {"cuit agente", "importe tarjetas"} <= n:
         return "arba_tarj"
     return None
@@ -360,6 +362,17 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
             if codigo and 901 <= codigo <= 924 and importe is not None:
                 salida.movimientos.append(_movimiento(firma, "recaudacion", int(codigo), importe, nombre=firma.upper(),
                                                       datos=_renglon({"coeficiente": numero(f.get("coeficiente"))})))
+        return
+
+    if firma == "sircreb_tabla":
+        # La hoja Sircreb que arma esta página: lo retenido por jurisdicción, al lado de la imagen de SIFERE.
+        for f in filas:
+            codigo = re.match(r"\s*(9\d\d)\b", str(f.get("jurisdiccion") or ""))
+            for clase, campo in (("sircreb", "monto retenido"), ("sirtac", "tarjetas (sirtac)")):
+                importe = numero(f.get(campo))
+                if codigo and importe:
+                    salida.clases.add(clase)
+                    salida.movimientos.append(_movimiento(clase, "recaudacion", int(codigo[1]), importe, nombre=clase.upper()))
         return
 
     if firma == "arba_tarj":

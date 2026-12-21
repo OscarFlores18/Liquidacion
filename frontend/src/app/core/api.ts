@@ -1,13 +1,18 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Resumen, Sistema, VistaArchivo } from './modelos';
+import { Cliente, Clientes, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, Resumen, SubidaProvision, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
   private readonly http = inject(HttpClient);
 
   liquidaciones = () => this.pedir(this.http.get<Resumen[]>('/api/liquidaciones'));
+  provision = (periodo?: string) => this.pedir(this.http.get<Provision>('/api/provision', periodo ? { params: { periodo } } : {}));
+  provisionExcel = (periodo: string) => this.pedir(this.http.get(`/api/provision/${periodo}/excel`, { responseType: 'blob' }));
+  subirProvision = (periodo: string, id: string) =>
+    this.pedir(this.http.post<SubidaProvision>(`/api/provision/${periodo}/xubio/${id}`, {}));
+  subidaProvision = () => this.pedir(this.http.get<SubidaProvision>('/api/provision-xubio'));
   liquidacion = (id: string) => this.pedir(this.http.get<Liquidacion>(`/api/liquidaciones/${id}`));
   crear = (cliente_id: string, periodo: string) =>
     this.pedir(this.http.post<Liquidacion>('/api/liquidaciones', { cliente_id, periodo }));

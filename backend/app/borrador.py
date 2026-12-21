@@ -7,6 +7,7 @@ calculan acá mismo: lo que se ve es lo que va a dar el Excel al abrirlo.
 
 from __future__ import annotations
 
+import base64
 import io
 import re
 import zipfile
@@ -28,7 +29,9 @@ from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_mono
 LOGO = Path(__file__).parent / "recursos" / "logo.jpeg"
 CONTABLE = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-'
 FORMATOS = {"importe": CONTABLE, "dos": "#,##0.00", "coef": "0.0000", "pct": "0.00%", "cant": "0", "fecha": "dd/mm/yyyy",
-            "mes": "mmm-yy", "gral": "General"}
+            "mes": "mmm-yy", "gral": "General",
+            # Los del Excel de la provisión de IIBB.
+            "pesos": '_-"$"\\ * #,##0.00_-;\\-"$"\\ * #,##0.00_-;_-"$"\\ * "-"??_-;_-@', "alic": "0.000"}
 
 _FINO, _MEDIO = Side(style="thin"), Side(style="medium")
 _CAJA = Border(left=_FINO, right=_FINO, top=_FINO, bottom=_FINO)
@@ -60,6 +63,12 @@ ESTILOS: dict[str, dict] = {
     "lverdecaja": {"font": Font(bold=True, size=10), "fill": PatternFill("solid", start_color="99CC00"), "alignment": _CENTRO, "border": _CAJA},
     "lclarocaja": {"font": Font(bold=True, size=10), "fill": PatternFill("solid", start_color="CCFFCC"), "alignment": _CENTRO, "border": _CAJA},
     "lizquierda": {"border": Border(left=_FINO)},
+    # Provisión de IIBB: título y encabezado oscuros, total gris claro, como el Excel del estudio.
+    "ptitulo": {"font": Font(bold=True, size=12, color="FFFFFF"), "fill": PatternFill("solid", start_color="44546A"), "alignment": _CENTRO},
+    "pcab": {"font": Font(bold=True, size=12, color="FFFFFF"), "fill": PatternFill("solid", start_color="44546A"),
+             "alignment": Alignment(horizontal="center", vertical="center", wrap_text=True)},
+    "ptotal": {"fill": PatternFill("solid", start_color="D6DCE4")},
+    "ptotalc": {"fill": PatternFill("solid", start_color="D6DCE4"), "alignment": _CENTRO},
     "lderecha": {"border": Border(right=_FINO)},
     "control": {"alignment": Alignment(horizontal="right")},  # verde o rojo según lo que dé
     "subtotalblanco": {"font": Font(bold=True, size=10), "border": Border(top=_FINO, bottom=_FINO)},
@@ -83,6 +92,8 @@ class Hoja:
         self.ocultas: set[int] = set()
         self.filas_ocultas: set[int] = set()
         self.celdas: dict[tuple[int, int], Celda] = {}
+        # Celda donde empieza -> (PNG, ancho y alto en pantalla). Va encima de una celda unida del mismo tamaño.
+        self.imagenes: dict[str, tuple[bytes, int, int]] = {}
 
     def poner(self, ref: str, valor=None, estilo: str = "", formato: str = "", hasta: str = "", texto: bool = False) -> None:
         fila, col = _pos(ref)
@@ -246,9 +257,9 @@ def _liquidacion(liq: dict, r: dict, ventas: dict[str, str], compras: dict[str, 
         for col, campo in (("J", "retenciones"), ("K", "percepciones"), ("L", "recaudaciones")):
             h.poner(f"{col}{f}", float(fila[campo]), formato="importe")
         h.poner(f"O{f}", float(fila["saldo_anterior"]), "gris", "importe")
-        saldo = f"I{f}{f'+I{f + 1}' if transporte else ''}-J{f}-K{f}-L{f}-O{f}"
-        h.poner(f"M{f}", f"=MAX({saldo},0)", formato="importe")
-        h.poner(f"N{f}", f"=MIN({saldo},0)", formato="importe")
+        impuesto = f"I{f}{f'+I{f + 1}' if transporte else ''}"
+        h.poner(f"M{f}", f"=MAX({impuesto}-O{f}-J{f}-K{f}-L{f},0)", formato="importe")
+        h.poner(f"N{f}", f"=MAX(O{f}+J{f}+K{f}+L{f}-{impuesto},0)", formato="importe")
         filas_fiscales = [f]
         if transporte:
             f += 1
@@ -348,7 +359,7 @@ def _liquidacion(liq: dict, r: dict, ventas: dict[str, str], compras: dict[str, 
         return ultimo + 3
 
     sigue = asiento(u, "ASIENTO - DEVENGAMIENTO DE IIBB", [
-        ("INGRESOS BRUTOS", f"=I{t}", ""), ("IIBB A FAVOR", f"=-N{t}", ""), ("PERCEPCION DE IIBB", "", f"=K{t}"),
+        ("INGRESOS BRUTOS", f"=I{t}", ""), ("IIBB A FAVOR", f"=N{t}", ""), ("PERCEPCION DE IIBB", "", f"=K{t}"),
         ("RETENCIONES", "", f"=J{t}"), ("RETENCIONES BANCARIAS", "", f"=L{t}"), ("IIBB A FAVOR (ANT)", "", f"=O{t}"),
         ("INGRESOS BRUTOS A PAGAR", "", f"=M{t}")])
     resto = f"D{fin + 1}+MIN(D{fin},0)"
@@ -467,6 +478,9 @@ def pintar(libro: list[Hoja], cuantas: int | None = None) -> list[dict]:
                         "c": sum(c <= n < c + x.columnas for n in visibles), "r": x.filas, "b": bordes.get((f, c), "")}
                 if not x.texto and isinstance(x.valor, str) and x.valor.startswith("="):
                     dato["formula"] = x.valor
+                if dato["ref"] in h.imagenes:
+                    png, ancho, _ = h.imagenes[dato["ref"]]
+                    dato["img"], dato["iw"] = "data:image/png;base64," + base64.b64encode(png).decode(), ancho
                 fila.append({k: d for k, d in dato.items() if d not in (None, "", 1) or k == "v"})
             filas.append(fila)
         salida.append({"nombre": h.nombre, "anchos": [h.anchos[c - 1] for c in visibles], "filas": filas})
@@ -573,7 +587,7 @@ def _tramos(filas: list[int]) -> list[tuple[int, int]]:
     return tramos
 
 
-def escribir(wb: Workbook, h: Hoja):
+def escribir(wb: Workbook, h: Hoja, logo: bool = True):
     """Pasa una hoja a un Excel, con fórmulas, formatos y logo."""
     hoja = wb.create_sheet(h.nombre)
     hoja.sheet_view.showGridLines = True
@@ -613,7 +627,11 @@ def escribir(wb: Workbook, h: Hoja):
     for i, ancho in enumerate(h.anchos, start=1):
         hoja.column_dimensions[get_column_letter(i)].width = ancho
         hoja.column_dimensions[get_column_letter(i)].hidden = i in h.ocultas
-    if LOGO.exists():
+    for ref, (png, ancho, alto) in h.imagenes.items():
+        imagen = Image(io.BytesIO(png))
+        imagen.width, imagen.height = ancho, alto
+        hoja.add_image(imagen, ref)
+    if logo and LOGO.exists():
         logo = Image(str(LOGO))
         logo.height, logo.width = 56, round(56 * logo.width / logo.height)
         hoja.add_image(logo, "A1")

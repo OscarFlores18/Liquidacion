@@ -9,12 +9,13 @@ Cada bloque guarda el lugar que tiene en la planilla; si hay más renglones, lo 
 
 from __future__ import annotations
 
+import io
 from datetime import date
 
 from openpyxl.utils import get_column_letter
 
 from .borrador import _COLUMNAS_LIBRO, Hoja, _libro, _sig
-from .calculo import JURISDICCIONES, se_toma
+from .calculo import JURISDICCIONES, presentes, se_toma
 from .lectores import fecha, normalizar, numero
 
 XUBIO = ["Fecha", "Cuenta", "Concepto", "Comprobante", "Fecha Retención", "Comprobante Retención", "Organización", "CUIT", "Modo",
@@ -23,8 +24,6 @@ AGIP_PER = ["CUIT", "N° Ader", "Razon Social", "N° Certificado", "Norma", "Fec
             "Fecha Comprobante", "Monto Percibido", "Base Calculo"]
 AGIP_RET = ["CUIT", "N° Ader", "Razon Social", "N° Certificado", "Norma", "Fecha Retencion", "Tipo Comprobante", "N° Comprobante",
             "Fecha Comprobante", "Monto Retenido", "Base Calculo"]
-AGIP_BANCO = ["cuit", "razonSocial", "fechaPresentacion", "importeCR", "importeRecaudado", "coeficienteJurisdiccion", "impRecaudPorJuris",
-              "tipoCuenta", "CBU"]
 ARCA = ["CUIT Agente Ret./Perc.", "Denominación o Razón Social", "Impuesto", "Descripción Impuesto", "Régimen", "Descripción Régimen",
         "Fecha Ret./Perc.", "Número Certificado", "Descripción Operación", "Importe Ret./Perc.", "Número Comprobante", "Fecha Comprobante",
         "Descripción Comprobante", "Fecha Registración DJ Ag.Ret."]
@@ -331,118 +330,81 @@ def retenciones_iibb(movs: list[dict], nombres: dict[str, str], refs: dict) -> H
     return h
 
 
-def recaudaciones(movs: list[dict], nombres: dict[str, str], refs: dict) -> Hoja:
-    h = Hoja("Sircreb", [12, 12, 34, 36, 18, 14, 20, 36, 15, 10, 15, 16, 20, 15, 36, 16, 18, 16, 24, 16, 36, 24, 13, 16, 20], letra=10)
-    _encabezado(h, "C", "U", "V")
-    titulos = ["Jurisdicc", *XUBIO]
+_capturas: dict[tuple, tuple[bytes, int, int] | None] = {}
 
-    def de_xubio(cab: int, fin: int, codigo: int) -> None:
-        x = _de(movs, "xubio", "recaudacion", codigo)
-        _tabla(h, "B", cab, XUBIO, x, "")
-        h.poner(f"A{cab}", titulos[0], "lcab")
-        for r in range(cab + 1, cab + 1 + len(x)):
-            h.poner(f"A{r}", codigo, formato="cant")
-        if not x:
-            h.poner(f"A{cab + 1}", "Sin Recaudaciones")
-        h.poner(f"K{fin + 1}", f"TOTAL {codigo}", "lamarillo")
-        _total(h, f"L{fin + 1}", cab + 1, fin)
 
-    # --- Arriba: CABA en Xubio y la descarga de SIRCREB
-    banco = _de(movs, "organismo", "recaudacion", clases=("sircreb",))
-    por_agente = bool(banco) and all(m["cuit"] for m in banco)
-    fin = max(11, 6 + len(_de(movs, "xubio", "recaudacion", 901)), 6 + len(banco))
-    h.poner("A5", "XUBIO", "lnegrita")
-    h.poner("B5", "RECAUDACIONES BANCARIAS", "lnegrita")
-    de_xubio(6, fin, 901)
-    h.poner("N5", "AGIP" if por_agente or not banco else "SIRCREB", "lnegrita")
-    h.poner("O5", "RECAUDACIONES BANCARIAS DESCARGA", "lnegrita")
-    if por_agente or not banco:
-        _tabla(h, "N", 6, AGIP_BANCO, banco, "Sin Recaudaciones")
-        h.poner(f"Q{fin + 1}", "TOTAL 901", "lamarillo")
-        _total(h, f"T{fin + 1}", 7, fin)
-        refs["sircreb", 901] = f"Sircreb!T{fin + 1}"
+def captura_sircreb(liq: dict) -> tuple[bytes, int, int] | None:
+    """(PNG, ancho, alto en pantalla) de la primera página del PDF de SIRCREB, recortada a lo escrito."""
+    from . import almacen
+
+    interno = next((a.get("original") for a in liq.get("archivos", []) if a["clase"] == "sircreb"), None)
+    if not interno or not interno.lower().endswith(".pdf"):
+        return None
+    clave = (liq.get("id"), interno)
+    if clave not in _capturas:
+        _capturas[clave] = None
+        archivo = almacen.original(liq, "sircreb")
+        if archivo:
+            import pypdfium2
+            from PIL import ImageOps
+
+            try:
+                imagen = pypdfium2.PdfDocument(archivo[1])[0].render(scale=2).to_pil().convert("RGB")
+            except Exception:  # noqa: BLE001 - un PDF que no se puede dibujar: la hoja sale sin la imagen
+                imagen = None
+            if imagen:
+                caja = ImageOps.invert(imagen.convert("L")).point(lambda x: 255 if x > 24 else 0).getbbox()
+                if caja:
+                    imagen = imagen.crop((max(caja[0] - 20, 0), max(caja[1] - 20, 0), min(caja[2] + 20, imagen.width), min(caja[3] + 20, imagen.height)))
+                salida = io.BytesIO()
+                imagen.save(salida, "PNG", optimize=True)
+                ancho = 620
+                _capturas[clave] = (salida.getvalue(), ancho, round(imagen.height * ancho / imagen.width))
+    return _capturas[clave]
+
+
+def recaudaciones(liq: dict, refs: dict) -> Hoja:
+    """A la izquierda, la pantalla de SIFERE «Retenciones y coeficientes» (el PDF de SIRCREB); a la derecha, lo retenido por jurisdicción."""
+    movs = liq["movimientos"]
+    h = Hoja("Sircreb", [11] * 8 + [3, 30, 20, 20], letra=10)
+    _encabezado(h, "C", "K", "L")
+    clases = presentes(movs)
+    tomados = [m for m in movs if m["tipo"] == "recaudacion" and se_toma(m, clases)]
+    banco = [m for m in tomados if m["clase"] in ("sircreb", "arba_banc")]
+    tarjeta = [m for m in tomados if m["clase"] not in ("sircreb", "arba_banc")]
+    codigos = sorted({int(j["codigo"]) for j in liq["jurisdicciones"]} | {m["impuesto"] for m in tomados if isinstance(m["impuesto"], int)})
+
+    imagen = captura_sircreb(liq)
+    h.poner("A5", "SIFERE - RETENCIONES Y COEFICIENTES (SIRCREB)", "lnegrita", hasta="H5")
+    if imagen:
+        datos, ancho, alto = imagen
+        filas = -(-alto // 20)
+        h.poner("A6", None, hasta=f"H{5 + filas}")
+        h.imagenes["A6"] = (datos, ancho, alto)
     else:
-        _por_jurisdiccion(h, "N", 6, banco, "Importe SIRCREB", refs)
-        _total(h, f"Q{fin + 1}", 7, fin)
-    # --- Abajo: Buenos Aires en Xubio y lo que informa ARBA
-    arba = _de(movs, "organismo", "recaudacion", clases=("arba_banc",))
-    cab = fin + 4
-    fin = max(cab + 2, cab + len(arba), cab + len(_de(movs, "xubio", "recaudacion", 902)))
-    de_xubio(cab, fin, 902)
-    h.poner(f"N{cab - 1}", "ARBA", "lnegrita")
-    h.poner(f"O{cab - 1}", "RECAUDACIONES BANCARIAS DESCARGA", "lnegrita")
-    for i, t in {0: "CUIT", 1: "Fecha", 5: "CBU", 7: "Banco", 10: "Importe"}.items():
-        h.poner(f"{_sig('N', i)}{cab}", t, "lcab")
-    _pegado_de_arba(h, "N", cab + 1, arba, nombres, "Sin Recaudaciones")
-    h.poner(f"M{cab}", "Control ARBA", "lcab")
-    h.poner(f"Y{cab}", "Control Xubio", "lcab")
-    _control(h, "M", range(cab + 1, cab + 1 + len(_de(movs, "xubio", "recaudacion", 902))), ("I", "L"), ("N", "X", cab + 1, fin), "ARBA", "No coincide con")
-    _control(h, "Y", range(cab + 1, cab + 1 + len(arba)), ("N", "X"), ("I", "L", cab + 1, fin), "Xubio", "No coincide con")
-    t = fin + 1
-    h.poner(f"K{t + 1}", "Dif. con ARBA", "lnegrita")
-    h.poner(f"L{t + 1}", f"=L{t}-X{t}", formato="dos")
-    h.poner(f"W{t}", "TOTAL 902", "lamarillo")
-    _total(h, f"X{t}", cab + 1, fin)
-    refs["arba_banc", 902] = f"Sircreb!X{t}"
-    bsas = [m for m in banco if m["impuesto"] == 902]
-    if arba and bsas:
-        # Es la misma plata, informada por los dos lados.
-        h.poner(f"W{t + 1}", "SIRCREB 902", "lnegrita")
-        h.poner(f"X{t + 1}", "=" + refs["sircreb", 902].split("!")[1], formato="dos")
-        h.poner(f"W{t + 2}", "Diferencia", "lnegrita")
-        h.poner(f"X{t + 2}", f"=ROUND(X{t}-X{t + 1},2)", "suma", "dos")
-    f = t + 5
-    bancos = next((m["datos"]["bancos"] for m in banco if (m.get("datos") or {}).get("bancos")), [])
-    if bancos:
-        h.poner(f"N{f}", "SIRCREB", "lnegrita")
-        h.poner(f"O{f}", "DETALLE POR BANCO", "lnegrita")
-        for i, b in enumerate(bancos, start=f + 2):
-            h.poner(f"N{i}", _guiones(b["cuit"]), texto=True)
-            h.poner(f"O{i}", b["nombre"], texto=True)
-            h.poner(f"S{i}", b["cbu"], texto=True)
-            h.poner(f"X{i}", b["importe"], formato="dos")
-        for col, titulo in (("N", "CUIT del banco"), ("O", "Banco"), ("S", "CBU"), ("X", "Importe del banco")):
-            h.poner(f"{col}{f + 1}", titulo, "lcab")
-        _total(h, f"X{f + 2 + len(bancos)}", f + 2, f + 1 + len(bancos))
-        f += len(bancos) + 5
-    # --- Tarjetas: en la planilla no tienen lugar, pero también se descuentan
-    sirtac = _de(movs, "organismo", "recaudacion", clases=("sirtac",))
-    if sirtac:
-        h.poner(f"N{f}", "SIRTAC", "lnegrita")
-        h.poner(f"O{f}", "RECAUDACIONES DE TARJETAS DESCARGA", "lnegrita")
-        _por_jurisdiccion(h, "N", f + 1, sirtac, "Importe SIRTAC", refs)
-        _total(h, f"Q{f + 2 + len(sirtac)}", f + 2, f + 1 + len(sirtac))
-        f += len(sirtac) + 5
-    tarjetas = _de(movs, "organismo", "recaudacion", clases=("arba_tarj",))
-    if tarjetas:
-        h.poner(f"N{f}", "ARBA", "lnegrita")
-        h.poner(f"O{f}", "RECAUDACIONES DE TARJETAS DESCARGA", "lnegrita")
-        # El CUIT va al final para que no se confunda con lo bancario, que está pegado sin títulos.
-        for i, titulo in enumerate(("Fecha", "Agente", "Comprobante", "Importe tarjetas", "CUIT agente")):
-            h.poner(f"{_sig('N', i)}{f + 1}", titulo, "lcab")
-        for r, m in enumerate(tarjetas, start=f + 2):
-            h.poner(f"N{r}", date.fromisoformat(m["fecha"]) if m["fecha"] else None, formato="fecha")
-            h.poner(f"O{r}", m["nombre"] or nombres.get(m["cuit"]), texto=True)
-            h.poner(f"P{r}", m["numero"] or None, texto=True)
-            h.poner(f"Q{r}", m["importe"], formato="dos")
-            h.poner(f"R{r}", _guiones(m["cuit"]), texto=True)
-        _total(h, f"Q{f + 2 + len(tarjetas)}", f + 2, f + 1 + len(tarjetas))
-        refs["arba_tarj", 902] = f"Sircreb!Q{f + 2 + len(tarjetas)}"
-    _otras(h, cab + (fin - cab) + 5, _de(movs, "xubio", "recaudacion"), "RECAUDACIONES DE OTRAS JURISDICCIONES")
+        h.poner("A6", "Falta el PDF de SIRCREB: el bot de ARCA lo baja de SIFERE (Deducciones, SIRCREB, Retenciones y coeficientes).", hasta="H8")
+
+    mes = f"{liq['periodo'][5:]}/{liq['periodo'][:4]}"
+    h.poner("J5", f"RECAUDACIONES BANCARIAS - MES {mes}", "lnegrita", hasta="L5")
+    titulos = ["Jurisdicción", "Monto retenido"] + (["Tarjetas (SIRTAC)"] if tarjeta else [])
+    for i, titulo in enumerate(titulos):
+        h.poner(f"{_sig('J', i)}6", titulo, "lcab")
+    for r, codigo in enumerate(codigos, start=7):
+        h.poner(f"J{r}", f"{codigo} - {JURISDICCIONES.get(codigo, '')}")
+        h.poner(f"K{r}", round(sum(m["importe"] for m in banco if m["impuesto"] == codigo), 2), formato="dos")
+        celdas = [f"Sircreb!K{r}"]
+        if tarjeta:
+            h.poner(f"L{r}", round(sum(m["importe"] for m in tarjeta if m["impuesto"] == codigo), 2), formato="dos")
+            celdas.append(f"Sircreb!L{r}")
+        refs["recaudacion", codigo] = "+".join(celdas)
+    t = 7 + len(codigos)
+    h.poner(f"J{t}", "Total", "lamarillo")
+    for col in "KL"[: len(titulos) - 1]:
+        _total(h, f"{col}{t}", 7, t - 1)
+    h.marcos.append(f"J6:{_sig('J', len(titulos) - 1)}{t}")
+    origen = "el PDF de SIRCREB" if any(m["clase"] == "sircreb" for m in banco) else "lo que informa ARBA (no hay PDF de SIRCREB)" if banco else "no hubo recaudaciones"
+    h.poner(f"J{t + 2}", f"Sale de {origen}.", hasta=f"L{t + 2}")
     return h
-
-
-def _por_jurisdiccion(h: Hoja, col: str, fila: int, movimientos: list[dict], importe: str, refs: dict) -> None:
-    """SIRCREB y SIRTAC bajan un total por provincia. Puede haber más de un renglón de la misma."""
-    for i, titulo in enumerate(("Código", "Jurisdicción", "Coeficiente", importe)):
-        h.poner(f"{_sig(col, i)}{fila}", titulo, "lcab")
-    for r, m in enumerate(movimientos, start=fila + 1):
-        h.poner(f"{col}{r}", m["impuesto"], formato="cant")
-        h.poner(f"{_sig(col)}{r}", JURISDICCIONES.get(m["impuesto"], ""))
-        h.poner(f"{_sig(col, 2)}{r}", (m.get("datos") or {}).get("coeficiente"), formato="coef")
-        h.poner(f"{_sig(col, 3)}{r}", m["importe"], formato="dos")
-        clave, ref = (m["clase"], m["impuesto"]), f"Sircreb!{_sig(col, 3)}{r}"
-        refs[clave] = f"{refs[clave]}+{ref}" if clave in refs else ref
 
 
 def iva(movs: list[dict], mes: str, refs: dict) -> Hoja:
@@ -492,9 +454,9 @@ def armar(liq: dict) -> tuple[list[Hoja], dict, dict, object]:
     hoja_v, refs_v = ventas(liq, mes)
     hoja_c, refs_c = compras(liq, mes)
     refs: dict = {}
-    detalle = [percepciones_iibb(movs, nombres, refs), retenciones_iibb(movs, nombres, refs), recaudaciones(movs, nombres, refs),
+    detalle = [percepciones_iibb(movs, nombres, refs), retenciones_iibb(movs, nombres, refs), recaudaciones(liq, refs),
                iva(movs, f"{mes[:2]}/{mes[2:]}", refs)]
-    clases = {m["clase"] for m in movs}
+    clases = presentes(movs)
     siempre = {(901, "percepcion"): "agip_per", (901, "retencion"): "agip_ret", (902, "percepcion"): "arba_per", (902, "retencion"): "arba_ret"}
 
     def sumar(impuesto, tipo: str) -> str:
@@ -502,6 +464,8 @@ def armar(liq: dict) -> tuple[list[Hoja], dict, dict, object]:
             return refs["IVA", tipo]
         if (impuesto, tipo) in siempre:
             return refs[siempre[impuesto, tipo], impuesto]
+        if tipo == "recaudacion":
+            return refs.get(("recaudacion", impuesto), "0")
         usadas = dict.fromkeys(m["clase"] for m in movs if m["impuesto"] == impuesto and m["tipo"] == tipo and se_toma(m, clases))
         return "+".join(refs[c, impuesto] for c in usadas) or (refs["arba_banc", 902] if impuesto == 902 else "0")
     return [hoja_v, hoja_c, *detalle], refs_v, refs_c, sumar

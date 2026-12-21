@@ -194,12 +194,15 @@ export interface CeldaPapel {
   ref?: string;
   v?: string | number | null;
   e?: string;
-  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral';
+  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral' | 'pesos' | 'alic';
   /** Lados que llevan borde por estar en el marco de un recuadro: l, r, t, b. */
   b?: string;
   c?: number;
   r?: number;
   formula?: string;
+  /** Una imagen que ocupa la celda (la pantalla de SIFERE en la hoja Sircreb) y su ancho en pantalla. */
+  img?: string;
+  iw?: number;
 }
 
 /** Lo que da distinto contra un FO 04-03 ya hecho. */
@@ -231,6 +234,28 @@ export interface Comparacion {
   /** Solo si se armó nada más que con los datos del Excel. */
   prueba?: { cliente: string; cuit: string; periodo: string; ventas: number; compras: number; movimientos: number; archivo_ok: boolean };
 }
+/** El asiento de provisión de IIBB de un mes. */
+export interface Provision {
+  periodo: string;
+  meses: string[];
+  clientes: {
+    id: string; cliente: string; cuit: string; base: number; anticipo: number; estado: 'ok' | 'aviso' | 'error';
+    filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
+  }[];
+  hoja: HojaPapel;
+}
+
+export interface SubidaProvision {
+  activa: boolean;
+  liquidacion: string | null;
+  periodo: string | null;
+  estado: '' | 'procesando' | 'ok' | 'error' | 'cancelado';
+  detalle: string;
+  registro: { hora: string; texto: string }[];
+  captura: boolean;
+  subidos: Record<string, { periodo: string; importe: number; detalle: string; cuando: string }>;
+}
+
 export interface HojaPapel {
   nombre: string;
   anchos: number[];

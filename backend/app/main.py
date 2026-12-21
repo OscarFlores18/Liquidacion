@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 import mimetypes
 import os
 import re
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, descargas, excel, vistas
+from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, descargas, excel, provision, provision_xubio, vistas
 from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 from .lectores import cuit as limpiar_cuit
 
@@ -266,6 +267,49 @@ async def importar_clientes(archivo: Annotated[UploadFile | None, File()] = None
     contenido = await archivo.read(MAX_ARCHIVO) if archivo else None
     traidos, avisos = clientes_archivo.leer(archivo.filename or "" if archivo else "", contenido, texto)
     return {"clientes": [_importar(t, guardar) for t in traidos], "avisos": avisos}
+
+
+_PERIODO = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def _periodo(periodo: str | None) -> str:
+    if periodo is None:
+        return (provision.meses() or [date.today().strftime("%Y-%m")])[0]
+    if not _PERIODO.match(periodo):
+        raise HTTPException(400, "El mes tiene que ser AAAA-MM.")
+    return periodo
+
+
+@app.get("/api/provision")
+def ver_provision(periodo: str | None = None):
+    """La hoja del asiento de provisión de IIBB del mes: un bloque por cliente con liquidación."""
+    return _json(provision.vista(_periodo(periodo)))
+
+
+@app.get("/api/provision/{periodo}/excel")
+def bajar_provision(periodo: str):
+    return Response(provision.excel(_periodo(periodo)),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.post("/api/provision/{periodo}/xubio/{id_}")
+def subir_provision(periodo: str, id_: str):
+    """Carga en Xubio el asiento de provisión de ese cliente. Solo desde el botón, después de confirmar."""
+    provision_xubio.iniciar(_periodo(periodo), id_)
+    return provision_xubio.estado()
+
+
+@app.get("/api/provision-xubio")
+def ver_subida_provision():
+    return provision_xubio.estado()
+
+
+@app.get("/api/provision-xubio/captura")
+def ver_captura_provision():
+    imagen = provision_xubio.captura()
+    if not imagen:
+        raise HTTPException(404, "No quedó una captura.")
+    return Response(imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/clientes/modelo")

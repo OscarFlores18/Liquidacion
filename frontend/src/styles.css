@@ -1441,6 +1441,13 @@ app-zona {
   font-size: 13px;
 }
 
+.pl-hoja .pl-imagen {
+  display: block;
+  max-width: none;
+  height: auto;
+  border: 1px solid #d0d4da;
+}
+
 .pl-hoja tr {
   height: 20px;
 }
@@ -2372,6 +2379,24 @@ app-clientes-carga {
 .pl-hoja .pl-lizquierda { border-left: 1px solid #000; }
 .pl-hoja .pl-lderecha { border-right: 1px solid #000; }
 .pl-hoja .pl-subtotalblanco { border-block: 1px solid #000; font-weight: 700; }
+.pl-hoja .pl-ptitulo, .pl-hoja .pl-pcab { background: #44546a; color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
+.pl-hoja .pl-pcab { white-space: normal; line-height: 1.2; }
+.pl-hoja .pl-ptotal { background: #d6dce4; }
+.pl-hoja .pl-ptotalc { background: #d6dce4; text-align: center; }
+
+/* Provisión de IIBB: el mes y los clientes a la izquierda, la hoja a la derecha. */
+.pv-grilla { display: grid; grid-template-columns: minmax(300px, 360px) minmax(0, 1fr); gap: 18px; align-items: start; margin-top: 18px; }
+.pv-meses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.pv-sub { margin-top: 22px; }
+.pv-clientes { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.pv-clientes > li { display: flex; flex-wrap: wrap; min-width: 0; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--color-borde); border-radius: 12px; }
+.pv-numeros { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 0; }
+.pv-numeros dt { color: var(--color-tenue); font-size: 0.78rem; }
+.pv-numeros dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pv-aviso { display: block; margin-top: 6px; color: var(--color-aviso-texto); }
+.pv-total { display: flex; justify-content: space-between; margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--color-borde); }
+.pv-hoja { min-width: 0; }
+@media (max-width: 1000px) { .pv-grilla { grid-template-columns: 1fr; } }
 
 .pl-grupo {
   align-self: center;
@@ -3081,6 +3106,23 @@ app-dos-hojas {
   white-space: nowrap;
 }
 
+/* A pagar: IIBB en naranja suave e IVA en violeta, para distinguirlos de un vistazo. */
+.in-saldo.in-iibb {
+  border-color: #f5c99b;
+  background: #fff3e6;
+  color: #a4510b;
+}
+
+.in-saldo.in-iva {
+  border-color: #d4c4f5;
+  background: #f4effd;
+  color: #5b3aa8;
+}
+
+.in-montos dd.in-iibb:not(.lq-favor) { color: #a4510b; }
+.in-montos dd.in-iva:not(.lq-favor) { color: #5b3aa8; }
+
+.in-saldo.in-favor,
 .in-favor {
   border-color: var(--color-ok-borde);
   background: var(--color-ok-suave);
@@ -3295,3 +3337,9 @@ app-dos-hojas {
     font-size: 0.82rem;
   }
 }
+
+.pv-acciones { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.pv-xubio { display: block; margin-top: 6px; font-size: 12px; color: #44546a; }
+.pv-xubio-ok { color: #1e7a3c; }
+.pv-xubio-error { color: #b3261e; }
+.pv-captura { display: block; margin-top: 6px; max-width: 100%; border: 1px solid #d6dce4; border-radius: 6px; }

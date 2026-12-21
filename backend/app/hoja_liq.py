@@ -79,9 +79,10 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
             # Lo informado para una jurisdicción que no está en la liquidación no se toma: lo avisan los controles.
             h.poner(f"{col}{f}", f"={sumar(codigo, tipo)}" if codigo in por_codigo else 0, formato="importe")
         # El saldo de CABA incluye el impuesto de la fila de transporte: es una sola declaración jurada.
-        saldo = f"I{f}{'+I15' if codigo == 901 else ''}-J{f}-K{f}-L{f}-O{f}"
-        h.poner(f"M{f}", f"=MAX({saldo},0)", formato="importe")
-        h.poner(f"N{f}", f"=MIN({saldo},0)", formato="importe")
+        impuesto = f"I{f}{'+I15' if codigo == 901 else ''}"
+        # A favor = a favor anterior + retenciones + percepciones + recaudaciones - impuesto. Si da negativo, va a pagar.
+        h.poner(f"M{f}", f"=MAX({impuesto}-O{f}-J{f}-K{f}-L{f},0)", formato="importe")
+        h.poner(f"N{f}", f"=MAX(O{f}+J{f}+K{f}+L{f}-{impuesto},0)", formato="importe")
         h.poner(f"O{f}", j.get("saldo_anterior", 0), "lamarillo", "dos")
     h.poner("A15", "901-CABA", "lamarillo")
     h.poner("B15", "Tpte Automotor Cargas NCP")
@@ -96,7 +97,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     h.poner("A40", transporte["base"], formato="dos")
     for col in "BCDEFGIJKLMNO":
         h.poner(f"{col}40", f"=SUM({col}14:{col}38)", "suma", "coef" if col == "B" else "importe")
-    h.poner("P40", "=O40-N40", formato="dos")
+    h.poner("P40", "=O40+N40", formato="dos")
     h.poner("A41", "=B8-A40", formato="dos")
     h.poner("C41", "=ROUND(A40*B14,2)", formato="dos")
 
@@ -152,7 +153,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     fila = FILA_JURISDICCION
     fin = asiento(44, "ASIENTO - DEVENGAMIENTO DE IIBB", "lverdecaja", [
         ("4,1,01,00", "INGRESOS BRUTOS", "=I40", ""),
-        *[("1,1,03,06" if x == 902 else "", f"SALDO A FAVOR IIBB {n[x]}", f"=-N{fila[x]}", "") for x in todos],
+        *[("1,1,03,06" if x == 902 else "", f"SALDO A FAVOR IIBB {n[x]}", f"=N{fila[x]}", "") for x in todos],
         *[({901: "1,1,03,06", 902: "1,1,03,08"}.get(x, ""), f"PERCEPCION DE IIBB {n[x]}", "", f"=K{fila[x]}") for x in todos],
         *[("", f"RETENCION DE IIBB {n[x]}", "", f"=J{fila[x]}") for x in todos],
         *[("", f"RECAUDAC DE IIBB {n[x]}", "", f"=L{fila[x]}") for x in todos],

@@ -27,13 +27,13 @@ import { CeldaPapel, HojaPapel } from './modelos';
               @for (c of f; track $index) {
                 <td [attr.colspan]="c.c ?? 1" [attr.rowspan]="c.r ?? 1" class="pl-{{ c.e ?? 'libre' }}" [class.pl-num]="!!c.f && c.f !== 'fecha' && c.f !== 'mes'"
                   [attr.data-ref]="c.ref" [attr.data-b]="c.b" [class.pl-distinta]="!!c.ref && distintas().has(c.ref)"
-                  [class.pl-elegida]="!!c.ref && ref() === c.ref" (click)="ref.set(c.ref ?? '')">{{ mostrar(c) }}</td>
+                  [class.pl-elegida]="!!c.ref && ref() === c.ref" (click)="ref.set(c.ref ?? '')">@if (c.img) { <img class="pl-imagen" [src]="c.img" [style.width.px]="c.iw" alt="Pantalla de SIFERE: retenciones y coeficientes de SIRCREB" /> } @else { {{ mostrar(c) }} }</td>
               }
             </tr>
           }
         </tbody>
       </table>
-      <img class="pl-logo" src="logo.jpeg" alt="" />
+      @if (logo()) { <img class="pl-logo" src="logo.jpeg" alt="" /> }
       </div>
     </div>
   `,
@@ -42,6 +42,8 @@ export class Planilla {
   readonly hoja = input.required<HojaPapel>();
   /** Sin la barra de la fórmula, para ponerla al lado de otra. */
   readonly simple = input(false, { transform: booleanAttribute });
+  /** El logo arriba a la izquierda, como en el FO 04-03. */
+  readonly logo = input(true);
   /** Recuadros que no coinciden con la otra hoja. */
   readonly distintas = input<ReadonlySet<string>>(new Set<string>());
   /** Se guarda la posición y no la celda: la hoja se vuelve a pedir con cada cambio. */
@@ -63,6 +65,10 @@ export class Planilla {
         return v === 0 ? '-' : escribirNumero(v);
       case 'coef':
         return v.toLocaleString('es-AR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      case 'pesos':
+        return v === 0 ? '$ -' : '$ ' + escribirNumero(v);
+      case 'alic':
+        return v.toLocaleString('es-AR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
       case 'pct':
         return escribirNumero(v * 100) + '%';
       case 'gral':

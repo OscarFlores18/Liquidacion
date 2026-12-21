@@ -38,7 +38,7 @@ def _solo_en_uno(a: list[dict], b: list[dict], clave) -> tuple[list[dict], list[
 
 
 def _tomados(liq: dict, impuesto, tipo: str) -> list[dict]:
-    clases = {m["clase"] for m in liq["movimientos"]}
+    clases = calculo.presentes(liq["movimientos"])
     return [m for m in liq["movimientos"] if m["impuesto"] == impuesto and m["tipo"] == tipo and calculo.se_toma(m, clases)]
 
 

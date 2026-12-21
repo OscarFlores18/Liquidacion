@@ -12,6 +12,7 @@ bootstrapApplication(App, {
       [
         { path: 'liquidaciones', title: 'Liquidaciones', loadComponent: () => import('./app/liquidaciones').then((m) => m.Liquidaciones) },
         { path: 'liquidaciones/:id', title: 'Liquidación', loadComponent: () => import('./app/liquidacion').then((m) => m.PantallaLiquidacion) },
+        { path: 'provision', title: 'Provisión de IIBB', loadComponent: () => import('./app/provision').then((m) => m.PantallaProvision) },
         { path: 'clientes', title: 'Clientes', loadComponent: () => import('./app/clientes').then((m) => m.PantallaClientes) },
         { path: '**', redirectTo: 'liquidaciones' },
       ],

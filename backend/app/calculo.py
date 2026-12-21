@@ -22,6 +22,8 @@ JURISDICCIONES = {
 ADICIONAL_IMPUESTO = {918: Decimal("0.2")}
 ADICIONAL_BASE = {923: Decimal("0.005")}
 
+# SIRCREB y SIRTAC (de SIFERE) informan la misma plata que las recaudaciones de ARBA para Buenos Aires.
+# Manda SIFERE: es lo que figura en «Retenciones y coeficientes». Lo de ARBA queda para el detalle por banco.
 MISMO_DINERO = {"sircreb": "arba_banc", "sirtac": "arba_tarj"}
 # Lo que hace falta para cerrar el mes: (clase, cómo se llama, jurisdicción que lo pide).
 ESPERADOS = (
@@ -90,18 +92,27 @@ def _totales_libro(filas: list[dict]) -> dict:
 # --- Retenciones, percepciones y recaudaciones -------------------------------------
 
 
-def se_toma(m: dict, clases: set[str]) -> bool:
-    """Si un movimiento descuenta: es del organismo y no está repetido en otro archivo (ver MISMO_DINERO)."""
-    return m["origen"] == "organismo" and not (m["impuesto"] == 902 and MISMO_DINERO.get(m["clase"]) in clases)
+def presentes(movimientos: list[dict]) -> set:
+    """Lo que hay cargado: cada clase y cada (clase, jurisdicción). Es lo que necesita `se_toma`."""
+    return {m["clase"] for m in movimientos} | {(m["clase"], m["impuesto"]) for m in movimientos}
+
+
+def se_toma(m: dict, clases: set) -> bool:
+    """Si un movimiento descuenta: es del organismo y no está repetido en otro archivo (ver MISMO_DINERO).
+
+    `clases` sale de `presentes`: lo de ARBA no se toma si SIFERE informó esa misma jurisdicción.
+    """
+    sifere = next((s for s, arba in MISMO_DINERO.items() if arba == m["clase"]), None)
+    return m["origen"] == "organismo" and not (sifere and (sifere, m["impuesto"]) in clases)
 
 
 def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
     """Suma lo informado por los organismos: (jurisdicción o «IVA», tipo) -> importe.
 
     Las recaudaciones de Buenos Aires pueden venir dos veces: las bancarias de ARBA
-    son las de SIRCREB y las de tarjetas, las de SIRTAC. Si está lo de ARBA, manda eso.
+    son las de SIRCREB y las de tarjetas, las de SIRTAC. Si está lo de SIFERE, manda eso.
     """
-    clases = {m["clase"] for m in movimientos}
+    clases = presentes(movimientos)
     total: dict[tuple, Decimal] = {}
     for m in movimientos:
         if not se_toma(m, clases):
@@ -113,8 +124,13 @@ def _creditos(movimientos: list[dict]) -> dict[tuple, Decimal]:
 
 def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | None:
     """Compara lo contabilizado en Xubio con lo que informó el organismo."""
-    clases = {m["clase"] for m in movimientos}
+    clases = presentes(movimientos)
     organismo = [m for m in movimientos if se_toma(m, clases) and m["impuesto"] == impuesto and m["tipo"] == tipo]
+    # SIRCREB da un total por provincia; ARBA, la misma plata banco por banco. Si suman igual, se compara con el detalle.
+    detalle = [m for m in movimientos if m["origen"] == "organismo" and m["clase"] in MISMO_DINERO.values() and m["impuesto"] == impuesto and m["tipo"] == tipo]
+    if organismo and not all(o["cuit"] for o in organismo) and detalle and all(d["cuit"] for d in detalle) and \
+            abs(sum((dec(d["importe"]) for d in detalle), CERO) - sum((dec(o["importe"]) for o in organismo), CERO)) <= CENTAVO:
+        organismo = detalle
     xubio = [m for m in movimientos if m["origen"] == "xubio" and m["impuesto"] == impuesto and m["tipo"] == tipo]
     if not organismo and not xubio:
         return None
@@ -365,7 +381,7 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
         arba = sum((dec(m["importe"]) for m in liq["movimientos"] if m["clase"] == clase_arba), CERO)
         if otro and arba and otro != arba:
             agregar("aviso", f"{clase.upper()} y ARBA informan recaudaciones distintas para Buenos Aires",
-                    f"{clase.upper()}: {pesos(otro)}. ARBA: {pesos(arba)}.", "Se usa lo de ARBA. Si el otro es el correcto, quitá el archivo de ARBA en Archivos.")
+                    f"{clase.upper()}: {pesos(otro)}. ARBA: {pesos(arba)}.", f"Se usa lo de {clase.upper()}, que es lo que figura en SIFERE. Si el de ARBA es el correcto, quitá el de {clase.upper()} en Archivos.")
 
     sin_fila = {m["impuesto"] for m in liq["movimientos"] if m["origen"] == "organismo" and m["impuesto"] != "IVA"}
     sin_fila -= {f["codigo"] for f in iibb["filas"]}
