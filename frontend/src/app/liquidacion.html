@@ -92,13 +92,14 @@
           <ul class="fu-lista">
             @for (a of f.archivos; track a.clase) {
               <li>
-                <span class="fu-marca" [class.fu-ok]="a.cargado" [class.fu-falta]="faltan().includes(a)" aria-hidden="true">{{ a.cargado ? '✓' : faltan().includes(a) ? '!' : '–' }}</span>
+                <span class="fu-marca" [class.fu-ok]="a.cargado && !a.viejo" [class.fu-viejo]="a.viejo" [class.fu-falta]="!a.cargado && faltan().some((x) => x.clase === a.clase)" aria-hidden="true">{{ a.viejo ? '!' : a.cargado ? '✓' : faltan().some((x) => x.clase === a.clase) ? '!' : '–' }}</span>
                 <div class="fu-info">
                   <strong>{{ a.titulo }}</strong>
                   @if (a.cargado; as c) {
                     <small [title]="c.nombre">{{ c.cantidad ? c.cantidad + (c.cantidad === 1 ? ' registro' : ' registros') : 'Sin movimientos' }} · {{ c.nombre }}</small>
+                    @if (a.viejo) { <small class="fu-amarillo">El bot no lo pudo bajar de nuevo: quedó el que ya estaba, cargado el {{ cuando(c.cargado) }}.</small> }
                   } @else {
-                    <small [class.fu-rojo]="faltan().includes(a)">{{ faltan().includes(a) ? 'Falta cargarlo' : 'Opcional' }}</small>
+                    <small [class.fu-rojo]="faltan().some((x) => x.clase === a.clase)">{{ faltan().some((x) => x.clase === a.clase) ? 'Falta cargarlo' : 'Opcional' }}</small>
                   }
                 </div>
                 @if (a.cargado) {

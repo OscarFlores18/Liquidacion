@@ -43,6 +43,9 @@ def _marcar(sitio: str, situacion: str, detalle: str = "", problemas: list[str] 
         for s in _estado["sitios"]:
             if s["clave"] == sitio:
                 s.update(estado=situacion, detalle=detalle, problemas=problemas or [], captura=sitio in _capturas)
+                if situacion == "procesando":
+                    # Lo cargado antes de esta hora no vino de esta corrida.
+                    s["desde"] = datetime.now().isoformat(timespec="seconds")
 
 
 def _cuenta_de(sitio: str) -> str:
@@ -72,7 +75,7 @@ def iniciar(liquidacion_id: str, sitios: list[str]) -> None:
         for s in list(_capturas):
             if s not in otros:
                 del _capturas[s]
-        nuevos = {s: {"clave": s, "nombre": SITIOS[s][0], "estado": "pendiente", "detalle": "", "problemas": [], "captura": False} for s in sitios}
+        nuevos = {s: {"clave": s, "nombre": SITIOS[s][0], "estado": "pendiente", "detalle": "", "problemas": [], "captura": False, "desde": ""} for s in sitios}
         _estado.update(activa=True, liquidacion=liquidacion_id, registro=[], sitios=[{**otros, **nuevos}[s] for s in SITIOS if s in otros or s in nuevos])
     threading.Thread(target=_correr, args=(liq, cliente, sitios), daemon=True).start()
 

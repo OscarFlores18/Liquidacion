@@ -28,8 +28,6 @@ Abre http://localhost:4230. La primera vez instala las dependencias. Necesita Py
       dice si cada renglón está en Xubio y en el organismo. «Comparar con mi
       Excel» pone la hoja de la página al lado de la de un FO 04-03 ya hecho, recuadro por recuadro, y explica
       qué cambia y por qué.
-3. **Probar un Excel**: se eligen uno o varios FO 04-03 ya hechos y arma cada uno desde cero, solo con sus datos.
-   Muestra qué se leyó, lo pone al lado del original y deja bajar el Excel armado. No guarda nada.
 
 Hasta que no estén los archivos obligatorios, los pasos 2 a 4 quedan bloqueados y no se puede bajar el
 Excel. Si de algo no hubo movimientos, se marca «No hubo en el mes».

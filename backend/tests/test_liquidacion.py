@@ -824,3 +824,17 @@ def test_ventas_no_lleva_la_lista_de_meses():
     hoja = valores(excel.generar(almacen.liquidacion(importar()["id"])))["Ventas 102026"]
     textos = {c.value for fila in hoja.iter_rows() for c in fila if isinstance(c.value, str)}
     assert "control" in textos and not textos & {"Ene", "Sept", "Oct"}
+
+
+def test_el_bot_anota_cuando_empezo_cada_sitio():
+    """Con esa hora la página distingue lo recién bajado de lo que quedó de antes si el bot falla."""
+    from app import descargas
+    descargas._estado["sitios"] = [{"clave": "xubio", "nombre": "Xubio", "estado": "pendiente", "detalle": "", "problemas": [], "captura": False, "desde": ""}]
+    try:
+        descargas._marcar("xubio", "procesando")
+        desde = descargas._estado["sitios"][0]["desde"]
+        assert desde
+        descargas._marcar("xubio", "error", problemas=["Libro IVA Ventas: no respondió"])
+        assert descargas._estado["sitios"][0]["desde"] == desde
+    finally:
+        descargas._estado["sitios"] = []

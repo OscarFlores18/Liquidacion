@@ -68,7 +68,11 @@ export class PantallaLiquidacion {
     return FUENTES.map((f) => {
       const bot = d?.sitios.find((s) => s.clave === f.clave);
       const propio = d?.registro.filter((x) => bot && x.texto.startsWith(bot.nombre + ': ')).at(-1)?.texto.split(': ').slice(1).join(': ');
-      return { ...f, bot, avance: propio ?? 'Abriendo Chrome…', archivos: this.liq()!.archivos.filter((a) => f.clases.includes(a.clase)) };
+      // Si el bot falló, lo que quedó cargado de antes no es de esta corrida: no se muestra como recién bajado.
+      const fallo = !!bot?.problemas.length && bot.estado !== 'procesando' && !!bot.desde;
+      const archivos = this.liq()!.archivos.filter((a) => f.clases.includes(a.clase))
+        .map((a) => ({ ...a, viejo: fallo && !!a.cargado && a.cargado.cargado < bot!.desde }));
+      return { ...f, bot, avance: propio ?? 'Abriendo Chrome…', archivos };
     });
   });
   /** A qué sitios mandar los bots: solo donde falta algo; si está todo, a todos. */
@@ -225,6 +229,11 @@ export class PantallaLiquidacion {
   }
 
   /** La pantalla del sitio en el momento en que frenó el bot. */
+  /** «21/12 09:21», de una fecha ISO. */
+  protected cuando(iso: string): string {
+    return `${iso.slice(8, 10)}/${iso.slice(5, 7)} ${iso.slice(11, 16)}`;
+  }
+
   protected verPantalla(sitio: string, nombre: string): Promise<void> {
     return this.hacer(async () => this.pantalla.set({ nombre, url: URL.createObjectURL(await this.api.captura(sitio)) }));
   }

@@ -185,6 +185,8 @@ export interface SitioDescarga {
   detalle: string;
   problemas: string[];
   captura: boolean;
+  /** Cuándo empezó a bajar: lo cargado antes no vino de esta corrida. */
+  desde: string;
 }
 
 /** Una celda del papel: v valor, e estilo, f formato, c y r columnas y filas que ocupa. */
