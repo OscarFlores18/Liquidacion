@@ -9,7 +9,24 @@ export function guardarComo(archivo: Blob, nombre: string): void {
   a.download = nombre.replace(/[\\/:*?"<>|]/g, '');
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  // En la app de escritorio avisa ella cuando termina de guardar, con la carpeta elegida.
+  if (!('pywebview' in window)) window.dispatchEvent(new CustomEvent(DESCARGA, { detail: { nombre: a.download } }));
 }
+
+/** Se bajó un archivo en el navegador: { nombre }. */
+const DESCARGA = 'lq-descarga';
+/** La app de escritorio terminó de guardar: { ruta } si salió bien, { error } si no. */
+const GUARDADO = 'lq-guardado';
+/** Los motivos de WebView2, en castellano. */
+const POR_QUE: Record<string, string> = {
+  FileAccessDenied: 'no hay permiso para guardar en esa carpeta: elegí otra',
+  FileNoSpace: 'no queda lugar en el disco',
+  FileNameTooLong: 'el nombre o la carpeta son demasiado largos',
+  FileTooLarge: 'el archivo es demasiado grande para esa carpeta',
+  FileTransientError: 'Windows no pudo escribirlo en ese momento',
+  FileBlockedByPolicy: 'Windows bloqueó la descarga',
+  FileFailed: 'Windows no pudo escribirlo',
+};
 
 /** Mensajes cortos abajo a la derecha y la pregunta de confirmación. */
 @Injectable({ providedIn: 'root' })
@@ -17,6 +34,15 @@ export class Avisos {
   readonly lista = signal<{ id: number; texto: string; error: boolean }[]>([]);
   readonly pregunta = signal<{ titulo: string; texto: string; boton: string; responder: (si: boolean) => void } | null>(null);
   private siguiente = 0;
+
+  constructor() {
+    window.addEventListener(DESCARGA, (e) => this.mostrar(`Se descargó «${(e as CustomEvent).detail.nombre}». Está en la carpeta Descargas.`, false, 7000));
+    window.addEventListener(GUARDADO, (e) => {
+      const d = (e as CustomEvent<{ ruta?: string; error?: string }>).detail;
+      if (d.ruta) this.mostrar(`Archivo guardado en ${d.ruta}`, false, 9000);
+      else this.mostrar(`No se pudo guardar el archivo${d.error ? `: ${POR_QUE[d.error] ?? 'algo falló al escribirlo'}` : ''}. Probá de nuevo.`, true, 9000);
+    });
+  }
 
   listo(texto: string): void {
     this.mostrar(texto, false, 4000);

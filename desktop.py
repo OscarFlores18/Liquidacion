@@ -218,6 +218,30 @@ def _ruta_libre(carpeta: str, nombre: str) -> str:
     return str(destino)
 
 
+def _avisar_al_terminar(edge_chrome, operacion) -> None:
+    """Cuando el archivo termina de guardarse (o falla), la página muestra el aviso con la carpeta."""
+    import json
+
+    def cambio(_sender, _args):
+        try:
+            estado = str(operacion.State)
+            if estado == "Completed":
+                detalle = {"ruta": str(operacion.ResultFilePath)}
+            elif estado == "Interrupted" and str(operacion.InterruptReason) != "UserCanceled":
+                detalle = {"error": str(operacion.InterruptReason)}
+            else:
+                return
+            evento = json.dumps({"detail": detalle})
+            edge_chrome.webview.ExecuteScriptAsync(f"window.dispatchEvent(new CustomEvent('lq-guardado', {evento}))")
+        except Exception:  # noqa: BLE001 - el aviso nunca frena la descarga
+            pass
+
+    try:
+        operacion.StateChanged += cambio
+    except Exception:  # noqa: BLE001 - sin aviso, pero la descarga sigue
+        pass
+
+
 def _instalar_descargas() -> None:
     """Reemplaza cómo pywebview maneja las descargas en WebView2.
 
@@ -238,6 +262,7 @@ def _instalar_descargas() -> None:
             return
         args.Handled = True  # sin el panel de descargas de Edge
         nombre = os.path.basename(str(args.ResultFilePath))
+        _avisar_al_terminar(self, args.DownloadOperation)
 
         if estado["carpeta"] and time.monotonic() < estado["hasta"]:
             args.ResultFilePath = _ruta_libre(estado["carpeta"], nombre)

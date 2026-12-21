@@ -103,7 +103,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
           <div class="cl-reparto-cab">
             <h3>Jurisdicciones</h3>
             <span class="mf-badge" [class.mf-badge-ok]="suma() === 1" [class.mf-badge-aviso]="suma() !== 1">
-              {{ suma() === 1 ? 'Los coeficientes suman 1' : 'Suman ' + (suma() | importe: 4) + ': tienen que sumar 1' }}
+              {{ suma() === 1 ? 'Los coeficientes suman 1' : 'Suman ' + (suma() | importe: 6) + ': tienen que sumar 1' }}
             </span>
           </div>
           <div class="cl-reparto" aria-hidden="true">
@@ -117,7 +117,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
               @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
                 <tr>
                   <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong></td>
-                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /></td>
+                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /></td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>

@@ -68,7 +68,7 @@ const ROTULOS: Record<ClienteLeido['estado'], [string, string]> = {
                   } @else {
                     <div class="cl-fichas">
                       @for (j of c.jurisdicciones; track j.codigo) {
-                        <span class="cl-ficha">{{ nombre(j.codigo) }} <b>{{ j.coeficiente | importe: 4 }}</b> al {{ j.alicuota | importe: 4 }} %</span>
+                        <span class="cl-ficha">{{ nombre(j.codigo) }} <b>{{ j.coeficiente | importe: 6 }}</b> al {{ j.alicuota | importe: 4 }} %</span>
                       }
                       @for (s of c.claves; track s) { <span class="cl-ficha cl-ficha-clave">Clave {{ s.toUpperCase() }}</span> }
                     </div>

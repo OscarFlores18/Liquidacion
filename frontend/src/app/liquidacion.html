@@ -270,7 +270,7 @@
               @for (f of r.iibb.filas; track f.codigo) { @if (jurisdiccion(f.codigo); as j) {
                 <tr>
                   <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}</th>
-                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="4" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /></td>
+                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /></td>
                   <td class="num">{{ f.imponible | importe }}
                     @if (f.base_transporte) { <small class="lq-nota">+ {{ f.base_transporte | importe }} transporte</small> }</td>
                   <td class="num"><app-importe [etiqueta]="'Ajuste de base de ' + f.nombre" [valor]="j.ajuste_base" (cambio)="cambiarFila(f.codigo, { ajuste_base: $event })" /></td>
@@ -289,7 +289,7 @@
             </tbody>
             <tfoot>
               <tr>
-                <td>Total</td><td class="num" [class.lq-mal]="r.iibb.total.coeficiente !== 1">{{ r.iibb.total.coeficiente | importe: 4 }}</td>
+                <td>Total</td><td class="num" [class.lq-mal]="r.iibb.total.coeficiente !== 1">{{ r.iibb.total.coeficiente | importe: 6 }}</td>
                 <td class="num">{{ r.iibb.total.imponible + r.iibb.total.base_transporte | importe }}</td><td></td><td></td>
                 <td class="num">{{ r.iibb.total.impuesto | importe }}</td><td class="num">{{ r.iibb.total.retenciones | importe }}</td>
                 <td class="num">{{ r.iibb.total.percepciones | importe }}</td><td class="num">{{ r.iibb.total.recaudaciones | importe }}</td>

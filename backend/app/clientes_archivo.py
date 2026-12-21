@@ -367,7 +367,7 @@ def leer(nombre: str, contenido: bytes | None, texto: str = "") -> tuple[list[di
 
 
 def _n(valor: float) -> str:
-    return f"{valor:.4f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"{valor:.6f}".rstrip("0").rstrip(".").replace(".", ",")
 
 
 def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, list[str]]:
@@ -391,7 +391,7 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
     else:
         base = anteriores or {c: {"codigo": c, "coeficiente": 0.0, "alicuota": a} for c, a in ALICUOTA_HABITUAL.items()}
         filas = [{**j, **{k: v for k, v in traido["jurisdicciones"].get(c, {}).items() if k == "alicuota"}} for c, j in sorted(base.items())]
-    suma = round(sum(j["coeficiente"] for j in filas), 4)
+    suma = round(sum(j["coeficiente"] for j in filas), 6)
     if not suma:
         avisos.append("Faltan los coeficientes.")
     elif suma != 1:
