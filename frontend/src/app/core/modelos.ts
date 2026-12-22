@@ -243,6 +243,18 @@ export interface ProvisionCliente {
   /** Si ya están las ventas del mes bajadas de Xubio. */
   listo: boolean; bajado: string; error: string; cantidad: number; base: number; anticipo: number; avisos: string[];
   filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
+  /** Las cuentas del asiento: las de su empresa en Xubio, las elegidas y las recomendadas. */
+  cuentas: CuentasAsiento;
+  /** El asiento de provisión del mes que ya se creó en Xubio, si se sabe. */
+  asiento: string;
+}
+
+export interface CuentaXubio { nombre: string; codigo: string }
+
+export interface CuentasAsiento {
+  lista: CuentaXubio[]; traidas: string; error: string;
+  debe: CuentaXubio | null; haber: CuentaXubio | null;
+  debe_recomendada: CuentaXubio | null; haber_recomendada: CuentaXubio | null;
 }
 
 export interface TraidoXubio {
@@ -261,9 +273,9 @@ export interface Provision {
 
 export interface PruebaXubio {
   activa: boolean;
-  tarea: '' | 'bajar' | 'probar' | 'subir';
+  tarea: '' | 'bajar' | 'cuentas' | 'probar' | 'subir';
   periodo: string | null;
-  clientes: { id: string; cliente: string; importe: number; estado: 'pendiente' | 'procesando' | 'ok' | 'error'; detalle: string; ya: string | null; foto: boolean }[];
+  clientes: { id: string; cliente: string; importe: number; estado: 'pendiente' | 'procesando' | 'ok' | 'ya' | 'error'; detalle: string; ya: string | null; foto: boolean }[];
   registro: { hora: string; texto: string }[];
 }
 

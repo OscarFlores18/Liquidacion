@@ -14,7 +14,10 @@
     <div class="ej-cab-info">
       <h2 class="mf-titulo-pantalla">{{ l.cliente }}</h2>
       <p class="mf-sub">
-        CUIT {{ l.cuit | cuit }} · <span class="inline-block first-letter:uppercase">{{ l.periodo | periodo }}</span>
+        CUIT {{ l.cuit | cuit }} · <span class="inline-block first-letter:uppercase">{{ l.periodo | periodo }}</span> ·
+        <button type="button" class="lq-chip-sirtac" [class.lq-chip-no]="!l.sirtac" [attr.aria-pressed]="!!l.sirtac" (click)="cambiar({ sirtac: !l.sirtac })"
+          [title]="l.sirtac ? 'Tiene SIRTAC: el Excel lleva la hoja «Sirtac» y el bot de ARCA la baja. Tocá para sacarlo' : 'Sin SIRTAC. Tocá si el cliente tiene retenciones de tarjetas'">
+          {{ l.sirtac ? '✓ Con SIRTAC' : 'Sin SIRTAC' }}</button>
         · <span aria-live="polite">{{ guardando() ? 'Guardando…' : 'Guardado' }}</span>
       </p>
     </div>
@@ -92,14 +95,18 @@
           <ul class="fu-lista">
             @for (a of f.archivos; track a.clase) {
               <li>
-                <span class="fu-marca" [class.fu-ok]="a.cargado && !a.viejo" [class.fu-viejo]="a.viejo" [class.fu-falta]="!a.cargado && faltan().some((x) => x.clase === a.clase)" aria-hidden="true">{{ a.viejo ? '!' : a.cargado ? '✓' : faltan().some((x) => x.clase === a.clase) ? '!' : '–' }}</span>
+                <span class="fu-marca" [class.fu-ok]="a.cargado && !a.viejo" [class.fu-pide]="a.clase === 'sirtac' && l.sirtac && !a.cargado" [class.fu-viejo]="a.viejo" [class.fu-falta]="!a.cargado && faltan().some((x) => x.clase === a.clase)" aria-hidden="true">{{ a.viejo ? '!' : a.cargado ? '✓' : faltan().some((x) => x.clase === a.clase) ? '!' : '–' }}</span>
                 <div class="fu-info">
                   <strong>{{ a.titulo }}</strong>
                   @if (a.cargado; as c) {
                     <small [title]="c.nombre">{{ c.cantidad ? c.cantidad + (c.cantidad === 1 ? ' registro' : ' registros') : 'Sin movimientos' }} · {{ c.nombre }}</small>
                     @if (a.viejo) { <small class="fu-amarillo">El bot no lo pudo bajar de nuevo: quedó el que ya estaba, cargado el {{ cuando(c.cargado) }}.</small> }
                   } @else {
-                    <small [class.fu-rojo]="faltan().some((x) => x.clase === a.clase)">{{ faltan().some((x) => x.clase === a.clase) ? 'Falta cargarlo' : 'Opcional' }}</small>
+                    @if (a.clase === 'sirtac') {
+                      <small [class.fu-amarillo]="l.sirtac">{{ l.sirtac ? 'Hace falta: el cliente tiene SIRTAC' : 'No hace falta: el cliente no tiene SIRTAC' }}</small>
+                    } @else {
+                      <small [class.fu-rojo]="faltan().some((x) => x.clase === a.clase)">{{ faltan().some((x) => x.clase === a.clase) ? 'Falta cargarlo' : 'Opcional' }}</small>
+                    }
                   }
                 </div>
                 @if (a.cargado) {
@@ -250,9 +257,6 @@
               title="Al monotributista se le toma como base el total facturado">
               <option value="ri">Resp. Inscripto</option><option value="mono">Monotributista</option>
             </select>
-            <label class="mf-check lq-sirtac" title="Retenciones de tarjetas (SIFERE: Deducciones, SIRTAC). Con el tilde, el Excel lleva la hoja «Sirtac» y el bot de ARCA la baja">
-              <input type="checkbox" [checked]="!!l.sirtac" (change)="cambiar({ sirtac: $any($event.target).checked })" /> Tiene SIRTAC
-            </label>
             <select #otra class="mf-select mf-ajustable" aria-label="Agregar jurisdicción" (change)="agregar(otra)">
               <option value="">Agregar jurisdicción…</option>
               @for (j of disponibles(); track j[0]) { <option [value]="j[0]">{{ j[0] }} {{ j[1] }}</option> }

@@ -7,7 +7,7 @@ from datetime import datetime
 
 from . import almacen, credenciales
 from .bots import agip, arba, arca, xubio
-from .bots.comun import Cancelado, Pedido, explicar
+from .bots.comun import Cancelado, Pedido, correr, explicar
 from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 
 SITIOS = {"xubio": ("Xubio", xubio), "agip": ("AGIP", agip), "arba": ("ARBA", arba), "arca": ("ARCA", arca)}
@@ -104,7 +104,7 @@ def _un_sitio(sitio: str, liq: dict, cliente: dict) -> None:
                     avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar)
     cancelado = False
     try:
-        (bot.bajar_saldos if sitio == SOLO_SALDOS else bot.bajar)(pedido)
+        correr(pedido, lambda: (bot.bajar_saldos if sitio == SOLO_SALDOS else bot.bajar)(pedido))
     except Cancelado:
         cancelado = True
     except Exception as e:

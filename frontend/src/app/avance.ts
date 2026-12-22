@@ -23,7 +23,7 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
       <div class="mf-panel-titulo">
         <h2 id="t-avance">{{ descarga().activa ? 'Bajando los archivos' : conError() ? 'Terminó, con problemas' : 'Terminó la descarga' }}</h2>
         @if (descarga().activa) {
-          <span class="mf-sub">Los bots trabajan en segundo plano, sin mostrar Chrome: si un sitio pide algo, aparece la ventana. Solo consultan y descargan</span>
+          <span class="mf-sub">Los bots trabajan ocultos, sin abrir Chrome: si un sitio pide algo que tenés que completar vos, se abre. Solo consultan y descargan</span>
           <div class="mf-filtros"><button type="button" class="mf-btn mf-btn-rojo mf-btn-chico" (click)="frenar.emit()">Frenar los bots</button></div>
         }
       </div>

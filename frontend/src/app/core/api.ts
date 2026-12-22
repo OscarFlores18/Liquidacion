@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
+import { Cliente, Clientes, CuentasAsiento, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
@@ -13,7 +13,9 @@ export class Api {
   provisionExcel = (periodo: string, ids: string[]) =>
     this.pedir(this.http.get(`/api/provision/${periodo}/excel`, { params: { ids: ids.join(',') }, responseType: 'blob' }));
   provisionTraido = (periodo: string, cliente: string) => this.pedir(this.http.get<TraidoXubio>(`/api/provision/${periodo}/ventas/${cliente}`));
-  provisionXubio = (tarea: 'bajar' | 'probar' | 'subir', periodo: string, ids: string[]) =>
+  provisionCuentas = (cliente: string, debe: string, haber: string) =>
+    this.pedir(this.http.put<CuentasAsiento>(`/api/provision/cuentas/${cliente}`, { debe, haber }));
+  provisionXubio = (tarea: 'bajar' | 'cuentas' | 'probar' | 'subir', periodo: string, ids: string[]) =>
     this.pedir(this.http.post<PruebaXubio>(`/api/provision/${periodo}/xubio/${tarea}`, { ids }));
   pruebaXubio = () => this.pedir(this.http.get<PruebaXubio>('/api/provision-xubio'));
   cancelarPruebaXubio = () => this.pedir(this.http.post<PruebaXubio>('/api/provision-xubio/cancelar', {}));

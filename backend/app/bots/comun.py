@@ -33,6 +33,10 @@ class FalloBot(Exception):
     """Un problema con explicación: el mensaje va tal cual a la pantalla."""
 
 
+class PidePersona(FalloBot):
+    """El sitio pide algo que tiene que completar una persona y Chrome está oculto: se vuelve a correr a la vista."""
+
+
 @dataclass
 class Pedido:
     """Qué cliente y qué mes hay que bajar, y con qué cuenta."""
@@ -45,6 +49,8 @@ class Pedido:
     jurisdicciones: list[int] = field(default_factory=list)
     # Si hay que bajar las retenciones de tarjetas de SIFERE.
     sirtac: bool = False
+    # Chrome a la vista. Si no, trabaja oculto, sin ventana ni pestaña.
+    visible: bool = False
     avisar: Callable[[str], None] = print
     cancelar: threading.Event = field(default_factory=threading.Event)
     # Lo que se va logrando: si el bot frena a mitad de camino, esto igual se carga.
@@ -111,7 +117,7 @@ class Pedido:
         """Un tramo que puede fallar sin frenar a los demás."""
         try:
             tarea()
-        except Cancelado:
+        except (Cancelado, PidePersona):
             raise
         except Exception as e:
             if ventana_cerrada(e):
@@ -181,35 +187,44 @@ def _atajo_https() -> Iterator[str]:
         servidor.server_close()
 
 
-# Los bots trabajan con Chrome fuera de la pantalla; si un sitio pide algo a una persona, la ventana aparece.
-# Para verlos trabajar: LIQUIDACION_BOT_VISIBLE=1.
+# Los bots trabajan con Chrome oculto, sin ventana. Si un sitio pide algo a una persona, se vuelve a correr a la vista.
+# Para verlos trabajar siempre: LIQUIDACION_BOT_VISIBLE=1.
 _VISIBLE = os.environ.get("LIQUIDACION_BOT_VISIBLE") == "1"
-_FUERA = ["--window-position=-32000,-32000", "--window-size=1400,900",
-          # Que Chrome no frene la página por estar tapada o fuera de la pantalla.
-          "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]
 
 
-def mostrar_ventana(page: Page) -> None:
-    """Trae la ventana de Chrome a la pantalla, maximizada: hace falta que alguien complete algo."""
+def mostrar_ventana(page: Page, pedido: Pedido) -> None:
+    """Hace falta que alguien complete algo: si Chrome está oculto, se corta para volver a abrirlo a la vista."""
+    if not (pedido.visible or _VISIBLE):
+        raise PidePersona("El sitio pide algo que tiene que completar una persona.")
     try:
-        cdp = page.context.new_cdp_session(page)
-        ventana = cdp.send("Browser.getWindowForTarget")["windowId"]
-        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"windowState": "normal"}})
-        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"left": 40, "top": 40, "width": 1400, "height": 900}})
-        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"windowState": "maximized"}})
         page.bring_to_front()
-    except Exception:  # noqa: BLE001 - sin poder mostrarla, el bot igual espera
+    except Exception:  # noqa: BLE001
         pass
+
+
+def correr(pedido: Pedido, tarea: Callable[[], object]) -> None:
+    """Corre el bot oculto; si el sitio pide una persona, lo corre de nuevo con Chrome a la vista."""
+    try:
+        tarea()
+    except PidePersona:
+        pedido.visible = True
+        pedido.paso("Pide algo que tiene que completar una persona: se abre Chrome para que lo hagas")
+        tarea()
 
 
 @contextmanager
 def navegador(pedido: Pedido) -> Iterator[Page]:
+    visible = pedido.visible or _VISIBLE
     with _atajo_https() as atajo, sync_playwright() as p:
         chrome = p.chromium.launch(
-            headless=os.environ.get("LIQUIDACION_BOT_OCULTO") == "1", channel="chrome",
-            args=[*(["--start-maximized"] if _VISIBLE else _FUERA), "--disable-extensions", "--password-store=basic", atajo])
+            headless=not visible, channel="chrome",
+            args=[*(["--start-maximized"] if visible else ["--window-size=1400,900"]), "--disable-extensions", "--password-store=basic", atajo])
+        # Oculto, Chrome se presenta como «HeadlessChrome»: se le pone el nombre de siempre.
+        sin_ventana = {} if visible else {
+            "user_agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{chrome.version} Safari/537.36",
+            "viewport": {"width": 1400, "height": 900}}
         try:
-            contexto = chrome.new_context(no_viewport=True, accept_downloads=True)
+            contexto = chrome.new_context(**(sin_ventana or {"no_viewport": True}), accept_downloads=True)
             contexto.on("request", lambda r: _anotar(pedido, r))
             try:
                 yield contexto.new_page()

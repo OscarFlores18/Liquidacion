@@ -926,9 +926,10 @@ def test_el_bot_baja_las_ventas_y_quedan_guardadas(monkeypatch):
     leida = lectores.Lectura(clases={"ventas"}, ventas=liq["comprobantes"]["ventas"])
     monkeypatch.setattr(provision_xubio, "leer", lambda nombre, datos: leida)
 
-    def bajar_ventas(pedido, clientes, al_terminar):
+    def bajar_ventas(pedido, clientes, al_terminar, al_traer_cuentas):
         assert [c["id"] for c in clientes] == [liq["cliente_id"]]
         al_terminar(liq["cliente_id"], "Libro IVA Ventas.xlsx", b"x", "")
+        al_traer_cuentas(liq["cliente_id"], [{"nombre": "Ingresos Brutos", "codigo": "4.1.3.14"}, {"nombre": "Provisión Ingresos Brutos", "codigo": "2.1.3.17"}])
 
     monkeypatch.setattr(provision_xubio.xubio_asiento, "bajar_ventas", bajar_ventas)
     monkeypatch.setattr(provision_xubio.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})())
@@ -941,6 +942,7 @@ def test_el_bot_baja_las_ventas_y_quedan_guardadas(monkeypatch):
     traido = api.get(f"/api/provision/{periodo}/ventas/{liq['cliente_id']}").json()
     assert traido["archivo"] == "Libro IVA Ventas.xlsx" and len(traido["ventas"]) == len(liq["comprobantes"]["ventas"])
     assert provision._original(periodo, liq["cliente_id"]).read_bytes() == b"x"
+    assert len(provision.cuentas(liq["cliente_id"])["lista"]) == 2
     assert api.get(f"/api/provision/{periodo}/ventas/otro").status_code == 404
     assert api.post(f"/api/provision/{periodo}/xubio/otra", json={"ids": [liq["cliente_id"]]}).status_code == 400
 
@@ -971,20 +973,23 @@ def test_al_subir_no_carga_dos_veces_y_la_prueba_no_guarda(monkeypatch):
     monkeypatch.setattr(xubio_asiento, "navegador", navegador)
     monkeypatch.setattr(xubio_asiento.xubio, "_entrar", lambda *a: None)
     monkeypatch.setattr(xubio_asiento.xubio, "_elegir_empresa", lambda *a: None)
-    monkeypatch.setattr(xubio_asiento, "_llenar", lambda page, pedido, importe: hechos.append(("llenar", importe)))
+    monkeypatch.setattr(xubio_asiento, "_llenar", lambda page, pedido, importe, debe, haber: hechos.append(("llenar", importe, debe["nombre"], haber["nombre"])))
     monkeypatch.setattr(xubio_asiento, "_guardar", lambda page, pedido: hechos.append(("guardar",)) or "Asiento Manual N° 10")
     pedido = type("P", (), {"seguir": lambda s: None, "cliente": "", "cuit": "", "ultimo_paso": ""})()
-    bloque = [{"id": "c1", "cliente": "Cliente", "cuit": "20111111112", "anticipo": 100.0}]
+    bloque = [{"id": "c1", "cliente": "Cliente", "cuit": "20111111112", "anticipo": 100.0,
+               "debe": {"nombre": "Impuestos", "codigo": "4.1"}, "haber": {"nombre": "Deudas fiscales", "codigo": "2.1"}}]
     resultados = []
     anotar = lambda *a: resultados.append(a[:4])
 
+    pedido.periodo = "2026-11"
     monkeypatch.setattr(xubio_asiento, "_ya_cargado", lambda *a: "Asiento Manual N° 7")
     xubio_asiento.subir(pedido, bloque, True, anotar)
-    assert hechos == [] and resultados[-1][1] == "error" and "no se cargó otro" in resultados[-1][2]
+    assert hechos == [] and resultados[-1][1] == "ya" and resultados[-1][2] == \
+        "Ya se creó el asiento de provisión de 11/2026 en Xubio (Asiento Manual N° 7): no se creó otro."
 
     monkeypatch.setattr(xubio_asiento, "_ya_cargado", lambda *a: None)
     xubio_asiento.subir(pedido, bloque, False, anotar)
-    assert hechos == [("llenar", 100.0)] and resultados[-1][1] == "ok" and "no se guardó" in resultados[-1][2]
+    assert hechos == [("llenar", 100.0, "Impuestos", "Deudas fiscales")] and resultados[-1][1] == "ok" and "no se guardó" in resultados[-1][2]
 
     xubio_asiento.subir(pedido, bloque, True, anotar)
     assert hechos[-1] == ("guardar",) and resultados[-1][3] == "Asiento Manual N° 10"
@@ -1030,3 +1035,21 @@ def test_el_tilde_de_sirtac_pasa_del_cliente_a_la_liquidacion():
     assert r.status_code == 200 and r.json()["sirtac"] is True
     nueva = api.post("/api/liquidaciones", json={"cliente_id": cliente["id"], "periodo": "2026-11"}).json()
     assert nueva["sirtac"] is True
+
+
+def test_las_cuentas_del_asiento_salen_de_xubio_y_se_recomiendan_las_de_siempre():
+    from app.bots import xubio_asiento
+    respuesta = ('<root><data><![CDATA[1,Provisión Ingresos Brutos,2.1.3.17;2,Ingresos Brutos,4.1.3.14;'
+                 '3,Gastos, varios,4.1.10;4,Caja,1.1.1.01]]></data></root>')
+    lista = xubio_asiento.leer_cuentas(respuesta)
+    assert [c["codigo"] for c in lista] == ["1.1.1.01", "2.1.3.17", "4.1.3.14", "4.1.10"] and lista[-1]["nombre"] == "Gastos, varios"
+    cliente = importar()["cliente_id"]
+    # Sin traerlas de Xubio, van las recomendadas.
+    assert provision.cuentas(cliente)["debe"] == {"nombre": "Ingresos Brutos", "codigo": "4.1.3.14"}
+    provision.guardar_cuentas(cliente, lista)
+    c = provision.cuentas(cliente)
+    assert c["debe"]["codigo"] == "4.1.3.14" and c["haber"]["codigo"] == "2.1.3.17" and c["debe_recomendada"] == c["debe"]
+    r = api.put(f"/api/provision/cuentas/{cliente}", json={"debe": "4.1.10", "haber": "2.1.3.17"})
+    assert r.status_code == 200 and r.json()["debe"]["nombre"] == "Gastos, varios"
+    assert api.put(f"/api/provision/cuentas/{cliente}", json={"debe": "9.9", "haber": "2.1.3.17"}).status_code == 400
+    assert provision.bloques("2026-11", [cliente])[0]["cuentas"]["debe"]["codigo"] == "4.1.10"

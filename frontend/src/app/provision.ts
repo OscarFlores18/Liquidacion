@@ -1,11 +1,11 @@
 import { Component, DestroyRef, ElementRef, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Api } from './core/api';
 import { CuitPipe, ImportePipe } from './core/formato';
-import { Provision, PruebaXubio, TraidoXubio } from './core/modelos';
+import { CuentaXubio, Provision, ProvisionCliente, PruebaXubio, TraidoXubio } from './core/modelos';
 import { Planilla } from './core/planilla';
 import { Avisos, guardarComo } from './core/ui';
 
-type Tarea = 'bajar' | 'probar' | 'subir';
+type Tarea = 'bajar' | 'cuentas' | 'probar' | 'subir';
 
 /**
  * El asiento de provisión de IIBB del mes, aparte de las liquidaciones: se eligen clientes de los cargados,
@@ -89,9 +89,62 @@ type Tarea = 'bajar' | 'probar' | 'subir';
           <div class="mf-panel-titulo">
             <h2 id="pv-titulo-xubio"><span class="mf-paso-num" aria-hidden="true">4</span>Subir a Xubio</h2>
           </div>
-          <p class="mf-sub">El bot entra a Xubio y, cliente por cliente, se para en su empresa y crea el asiento manual: fecha {{ ultimoDia() }},
-            concepto «Asiento de Provisión de IIBB {{ periodo().slice(5) }}-{{ periodo().slice(0, 4) }}», Debe Ingresos Brutos (4.1.3.14) y Haber Provisión
-            Ingresos Brutos (2.1.3.17) por el anticipo. Si el asiento del mes ya está, no carga otro.</p>
+          <p class="mf-sub pv-una">Las cuentas son las de cada empresa en Xubio. Si el asiento del mes ya está, el bot frena y avisa.
+            @if (aSubir().length) {
+              <button type="button" class="mf-btn-link" [disabled]="!!bot()?.activa" (click)="lanzar('cuentas')">
+                {{ bot()?.activa && bot()!.tarea === 'cuentas' ? 'Trayendo cuentas…' : sinCuentas().length ? 'Traer cuentas de Xubio' : 'Actualizar cuentas' }}</button>
+            }
+          </p>
+          @if (aSubir().length > 1) {
+            <div class="pv-tabs" role="tablist" aria-label="Asiento de cada cliente">
+              @for (x of aSubir(); track x.id) {
+                <button type="button" role="tab" class="pv-tab" [class.pv-tab-activa]="x.id === enPestana()?.id" [attr.aria-selected]="x.id === enPestana()?.id"
+                  [title]="x.cliente" (click)="pestana.set(x.id); cerrarBusqueda()">
+                  <span class="pv-tab-nombre">{{ x.cliente }}</span>
+                  @if (x.asiento) { <span class="pv-tab-ya" title="Ya creado en Xubio">✓</span> }
+                </button>
+              }
+            </div>
+          }
+          @if (enPestana(); as c) {
+            <div class="pv-xu" [class.pv-xu-con-tabs]="aSubir().length > 1" role="tabpanel" [attr.aria-label]="'Asiento de ' + c.cliente">
+              <div class="pv-xu-arriba">
+                @if (aSubir().length === 1) { <strong>{{ c.cliente }}</strong> }
+                <span class="mf-tenue">{{ ultimoDia() }} · {{ concepto() }}</span>
+                @if (c.asiento) { <span class="mf-badge mf-badge-aviso ml-auto" [title]="'Ya está en Xubio: ' + c.asiento">Ya creado · {{ c.asiento }}</span> }
+              </div>
+              <div class="pv-xu-fila pv-xu-cab" aria-hidden="true"><span>Cuenta</span><span class="pv-xu-num">Debe</span><span class="pv-xu-num">Haber</span><span>Descripción</span></div>
+              @for (lado of lados; track lado.clave) {
+                @let elegida = c.cuentas[lado.clave];
+                @let abierto = buscando()?.id === c.id && buscando()?.lado === lado.clave;
+                <div class="pv-xu-fila">
+                  <div class="pv-xu-cuenta">
+                    <input class="pv-xu-caja" role="combobox" [attr.aria-expanded]="abierto" [attr.aria-label]="'Cuenta del ' + lado.nombre + ' de ' + c.cliente"
+                      [value]="abierto ? texto() : (elegida?.nombre ?? '')" [placeholder]="elegida?.nombre ?? 'Buscar cuenta'" [disabled]="!!bot()?.activa || !c.cuentas.lista.length"
+                      [title]="c.cuentas.lista.length ? (elegida ? elegida.nombre + ' · ' + elegida.codigo : '') : 'Traé las cuentas de Xubio para cambiarla'"
+                      (focus)="abrirBusqueda(c.id, lado.clave)" (input)="texto.set($any($event.target).value); marcada.set(0)"
+                      (keydown)="teclaBusqueda($event, c)" (blur)="cerrarBusqueda()" />
+                    <span class="pv-xu-flecha" aria-hidden="true">▾</span>
+                    @if (abierto) {
+                      @let opciones = encontradas(c, lado.clave);
+                      <div class="pv-xu-lista" role="listbox" (mousedown)="$event.preventDefault()">
+                        @for (x of opciones; track x.codigo; let i = $index) {
+                          <div role="option" class="pv-xu-op" [class.pv-xu-op-marcada]="i === marcada()" [attr.aria-selected]="x.codigo === elegida?.codigo"
+                            (mouseenter)="marcada.set(i)" (click)="elegirCuenta(c, lado.clave, x.codigo)">
+                            <span>@if (esRecomendada(c, lado.clave, x)) {<span class="pv-xu-rec" title="Recomendada">★ </span>}{{ x.nombre }}</span><span>{{ x.codigo }}</span>
+                          </div>
+                        } @empty { <div class="pv-xu-op pv-xu-nada">No hay cuentas con «{{ texto() }}»</div> }
+                      </div>
+                    }
+                  </div>
+                  <span class="pv-xu-caja pv-xu-num">{{ lado.clave === 'debe' ? xubio(c.anticipo) : '0.00' }}</span>
+                  <span class="pv-xu-caja pv-xu-num">{{ lado.clave === 'haber' ? xubio(c.anticipo) : '0.00' }}</span>
+                  <span class="pv-xu-caja" [title]="concepto()">{{ concepto() }}</span>
+                </div>
+              }
+              @if (c.cuentas.error) { <small class="pv-aviso">No se pudieron traer las cuentas: {{ c.cuentas.error }}</small> }
+            </div>
+          }
           <div class="pv-acciones-xubio">
             <button type="button" class="mf-btn" [disabled]="!!bot()?.activa || !aSubir().length" (click)="lanzar('subir')">
               {{ bot()?.activa && bot()!.tarea === 'subir' ? 'Subiendo a Xubio…' : 'Subir a Xubio (' + aSubir().length + ')' }}</button>
@@ -111,8 +164,8 @@ type Tarea = 'bajar' | 'probar' | 'subir';
                       <span [class]="'mf-badge mf-badge-' + nivel(r.estado)">{{ textoEstado(p.tarea, r.estado) }}</span>
                       @if (r.importe) { <span class="ml-auto mono">$ {{ r.importe | importe }}</span> }
                     </div>
-                    @if (r.detalle) { <small class="pv-xubio" [class.pv-xubio-error]="r.estado === 'error'">{{ r.detalle }}</small> }
-                    @if (r.ya && p.tarea === 'probar') { <small class="pv-aviso">En Xubio ya hay un asiento de provisión de este mes ({{ r.ya }}): al subir no se carga otro.</small> }
+                    @if (r.detalle) { <small class="pv-xubio" [class.pv-xubio-error]="r.estado === 'error'" [class.pv-aviso]="r.estado === 'ya'">{{ r.detalle }}</small> }
+                    @if (r.ya && p.tarea === 'probar') { <small class="pv-aviso">En Xubio ya hay un asiento de provisión de este mes ({{ r.ya }}): al subir, el bot frena con este cliente y te avisa.</small> }
                     @if (r.foto) {
                       <button type="button" class="pv-foto" (click)="ampliada.set(ampliada() === r.id ? '' : r.id)" [attr.aria-expanded]="ampliada() === r.id"
                         [attr.aria-label]="'Ver grande cómo quedó el asiento de ' + r.cliente">
@@ -192,12 +245,88 @@ export class PantallaProvision {
   /** Los elegidos que ya tienen las ventas: los que van a la hoja. */
   protected readonly listos = computed(() => this.elegidos().filter((c) => c.listo));
   protected readonly aSubir = computed(() => this.listos().filter((c) => c.anticipo > 0));
+  /** El cliente cuyo asiento se mira: una pestaña por cliente. */
+  protected readonly pestana = signal('');
+  protected readonly enPestana = computed(() => this.aSubir().find((c) => c.id === this.pestana()) ?? this.aSubir()[0] ?? null);
+  protected readonly sinCuentas = computed(() => this.aSubir().filter((c) => !c.cuentas.lista.length));
+  protected readonly lados = [{ clave: 'debe', nombre: 'Debe' }, { clave: 'haber', nombre: 'Haber' }] as const;
+  protected readonly concepto = computed(() => `Asiento de Provisión de IIBB ${this.periodo().slice(5)}-${this.periodo().slice(0, 4)}`);
   protected readonly total = computed(() => this.listos().reduce((s, c) => s + c.anticipo, 0));
   protected readonly ultimoDia = computed(() => {
     const p = this.periodo();
     return p ? `${new Date(+p.slice(0, 4), +p.slice(5, 7), 0).getDate()}/${p.slice(5)}/${p.slice(0, 4)}` : '';
   });
-  protected readonly titulos: Record<string, string> = { bajar: 'Ventas bajadas de Xubio', probar: 'Prueba sin guardar', subir: 'Asientos subidos a Xubio' };
+  protected readonly titulos: Record<string, string> = { bajar: 'Ventas bajadas de Xubio', cuentas: 'Cuentas traídas de Xubio', probar: 'Prueba sin guardar', subir: 'Asientos subidos a Xubio' };
+
+  /** El importe como lo muestra Xubio: 1,422,518.50. */
+  protected xubio(valor: number): string {
+    return valor.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  /** La casilla de cuenta que se está buscando, como el buscador de Xubio. */
+  protected readonly buscando = signal<{ id: string; lado: 'debe' | 'haber' } | null>(null);
+  protected readonly texto = signal('');
+  protected readonly marcada = signal(0);
+
+  protected abrirBusqueda(id: string, lado: 'debe' | 'haber'): void {
+    this.buscando.set({ id, lado });
+    this.texto.set('');
+    this.marcada.set(0);
+  }
+
+  protected cerrarBusqueda(): void {
+    this.buscando.set(null);
+  }
+
+  private plano(s: string): string {
+    return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  }
+
+  protected esRecomendada(c: ProvisionCliente, lado: 'debe' | 'haber', x: CuentaXubio): boolean {
+    return (lado === 'debe' ? c.cuentas.debe_recomendada : c.cuentas.haber_recomendada)?.codigo === x.codigo;
+  }
+
+  /** Las cuentas que coinciden con lo escrito (nombre o código); la recomendada, primero. */
+  protected encontradas(c: ProvisionCliente, lado: 'debe' | 'haber'): CuentaXubio[] {
+    const q = this.plano(this.texto().trim());
+    const todas = c.cuentas.lista.filter((x) => !q || this.plano(x.nombre).includes(q) || x.codigo.startsWith(q));
+    const rec = todas.filter((x) => this.esRecomendada(c, lado, x));
+    return [...rec, ...todas.filter((x) => !rec.includes(x))];
+  }
+
+  protected teclaBusqueda(e: KeyboardEvent, c: ProvisionCliente): void {
+    const b = this.buscando();
+    if (!b) return;
+    const n = this.encontradas(c, b.lado).length;
+    if (e.key === 'ArrowDown') { e.preventDefault(); this.marcada.set(Math.min(n - 1, this.marcada() + 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); this.marcada.set(Math.max(0, this.marcada() - 1)); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const x = this.encontradas(c, b.lado)[this.marcada()];
+      if (x) void this.elegirCuenta(c, b.lado, x.codigo);
+    } else if (e.key === 'Escape') { (e.target as HTMLInputElement).blur(); }
+  }
+
+  protected renglones(c: ProvisionCliente): { cuenta: string; debe: string; haber: string }[] {
+    const nombre = (x: CuentaXubio | null) => x?.nombre ?? '';
+    return [
+      { cuenta: nombre(c.cuentas.debe), debe: this.xubio(c.anticipo), haber: '0.00' },
+      { cuenta: nombre(c.cuentas.haber), debe: '0.00', haber: this.xubio(c.anticipo) },
+    ];
+  }
+
+  protected async elegirCuenta(c: ProvisionCliente, lado: 'debe' | 'haber', codigo: string): Promise<void> {
+    const otro = lado === 'debe' ? c.cuentas.haber : c.cuentas.debe;
+    this.buscando.set(null);
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (!codigo || !otro) return;
+    try {
+      const cuentas = await this.api.provisionCuentas(c.id, lado === 'debe' ? codigo : otro.codigo, lado === 'haber' ? codigo : otro.codigo);
+      this.datos.update((d) => d && { ...d, clientes: d.clientes.map((x) => (x.id === c.id ? { ...x, cuentas } : x)) });
+    } catch (e) {
+      this.avisos.error(e);
+    }
+  }
 
   protected readonly bot = signal<PruebaXubio | null>(null);
   protected readonly ampliada = signal('');
@@ -284,8 +413,8 @@ export class PantallaProvision {
   }
 
   protected textoEstado(tarea: string, estado: string): string {
-    const ok = ({ bajar: 'Bajadas', probar: 'Llenado, sin guardar', subir: 'Asiento creado' } as Record<string, string>)[tarea] ?? 'Listo';
-    return ({ pendiente: 'En espera', procesando: 'Trabajando…', ok, error: 'No se pudo' } as Record<string, string>)[estado] ?? estado;
+    const ok = ({ bajar: 'Bajadas', cuentas: 'Cuentas traídas', probar: 'Llenado, sin guardar', subir: 'Asiento creado' } as Record<string, string>)[tarea] ?? 'Listo';
+    return ({ pendiente: 'En espera', procesando: 'Trabajando…', ok, ya: 'Ya estaba creado', error: 'No se pudo' } as Record<string, string>)[estado] ?? estado;
   }
 
   protected async bajar(): Promise<void> {
@@ -302,15 +431,19 @@ export class PantallaProvision {
 
   protected async lanzar(tarea: Tarea): Promise<void> {
     const lista = tarea === 'bajar' ? this.elegidos() : this.aSubir();
+    if (tarea !== 'bajar' && tarea !== 'cuentas' && lista.some((c) => !c.cuentas.debe || !c.cuentas.haber)) {
+      this.avisos.error(new Error('Falta elegir las cuentas del asiento de algún cliente.'));
+      return;
+    }
     const quienes = lista.length === 1 ? lista[0].cliente : `${lista.length} clientes`;
     if (tarea === 'subir') {
-      const detalle = lista.map((c) => `${c.cliente}: $ ${c.anticipo.toLocaleString('es-AR', { minimumFractionDigits: 2 })}`).join(' · ');
+      const detalle = lista.map((c) => `${c.cliente}: $ ${c.anticipo.toLocaleString('es-AR', { minimumFractionDigits: 2 })}, Debe ${c.cuentas.debe!.nombre} y Haber ${c.cuentas.haber!.nombre}`).join(' · ');
       const si = await this.avisos.confirmar(`¿Crear el asiento de provisión en Xubio de ${quienes}?`,
-        `El bot entra a Xubio en segundo plano y guarda el asiento con fecha ${this.ultimoDia()}. ${detalle}. Si el del mes ya está, no se carga otro.`, 'Crear los asientos');
+        `El bot entra a Xubio en segundo plano y guarda el asiento con fecha ${this.ultimoDia()}. ${detalle}. Si el del mes ya está, frena y te avisa: no crea otro.`, 'Crear los asientos');
       if (!si) return;
     } else if (tarea === 'probar') {
       const si = await this.avisos.confirmar(`¿Probar la carga en Xubio de ${quienes}?`,
-        `El bot entra a Xubio en segundo plano y llena el asiento con fecha ${this.ultimoDia()}. No se guarda nada: es para ver cómo queda.`, 'Probar');
+        `Se abre Chrome para que veas cómo el bot entra a Xubio y llena el asiento con fecha ${this.ultimoDia()}. No se guarda nada: es para ver cómo queda.`, 'Probar');
       if (!si) return;
     }
     try {
@@ -338,10 +471,13 @@ export class PantallaProvision {
       this.vuelta.update((v) => v + 1);
       if (p.activa) this.esperar();
       else if (antes) {
-        if (p.tarea === 'bajar' && p.periodo === this.periodo()) void this.cargar(this.periodo());
+        if (p.tarea !== 'probar' && p.periodo === this.periodo()) void this.cargar(this.periodo());
         const mal = p.clientes.filter((c) => c.estado === 'error').length;
+        const ya = p.clientes.filter((c) => c.estado === 'ya');
         if (mal) this.avisos.error(new Error(`No se pudo con ${mal} ${mal === 1 ? 'cliente' : 'clientes'}: mirá el detalle.`));
-        else this.avisos.listo(p.tarea === 'bajar' ? 'Listo: se bajaron las ventas de Xubio.' : p.tarea === 'subir' ? 'Listo: los asientos quedaron creados en Xubio.' : 'Listo: los asientos quedaron llenados en Xubio, sin guardar.');
+        else if (ya.length) this.avisos.error(new Error(ya.length === 1 ? `${ya[0].cliente} ya tiene creado el asiento de provisión de este mes en Xubio (${ya[0].ya}): no se creó otro.`
+          : `${ya.length} clientes ya tienen creado el asiento de provisión de este mes en Xubio: no se crearon otros.`));
+        else this.avisos.listo(({ bajar: 'Listo: se bajaron las ventas de Xubio.', cuentas: 'Listo: se trajeron las cuentas de Xubio.', subir: 'Listo: los asientos quedaron creados en Xubio.' } as Record<string, string>)[p.tarea] ?? 'Listo: los asientos quedaron llenados en Xubio, sin guardar.');
       }
     } catch {
       // Sin conexión con el programa: se vuelve a mirar al apretar un botón.

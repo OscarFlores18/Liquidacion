@@ -39,12 +39,70 @@ def anotar(periodo: str, cliente_id: str, **datos) -> None:
         almacen._escribir(_archivo(periodo), todos)
 
 
+# Las cuentas del asiento que se recomiendan: las del Excel del estudio.
+RECOMENDADAS = {"debe": {"nombre": "Ingresos Brutos", "codigo": "4.1.3.14"},
+                "haber": {"nombre": "Provisión Ingresos Brutos", "codigo": "2.1.3.17"}}
+
+
+def _archivo_cuentas():
+    return almacen.DATOS / "provision" / "cuentas.json"
+
+
+def _plano(texto: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", texto or "") if not unicodedata.combining(c)).lower().strip()
+
+
+def recomendada(lista: list[dict], lado: str) -> dict | None:
+    """La cuenta recomendada para ese lado entre las de Xubio: por nombre exacto, o si no, por código."""
+    rec = RECOMENDADAS[lado]
+    return next((c for c in lista if _plano(c["nombre"]) == _plano(rec["nombre"])), None) \
+        or next((c for c in lista if c["codigo"] == rec["codigo"]), None)
+
+
+def cuentas(cliente_id: str) -> dict:
+    """Las cuentas del asiento de un cliente: las de su empresa en Xubio, las elegidas y las recomendadas.
+
+    Sin elegir, va la recomendada. Sin traer las de Xubio, van las recomendadas tal cual.
+    """
+    dato = almacen._leer(_archivo_cuentas(), {}).get(cliente_id, {})
+    lista = dato.get("lista", [])
+    salida = {"lista": lista, "traidas": dato.get("traidas", ""), "error": dato.get("error", "")}
+    for lado in ("debe", "haber"):
+        rec = recomendada(lista, lado) if lista else RECOMENDADAS[lado]
+        elegida = next((c for c in lista if c["codigo"] == dato.get(lado)), None) if lista else None
+        salida[f"{lado}_recomendada"] = rec
+        salida[lado] = elegida or rec
+    return salida
+
+
+def guardar_cuentas(cliente_id: str, lista: list[dict] | None = None, error: str = "", **elegidas: str) -> dict:
+    """Guarda las cuentas traídas de Xubio y/o las elegidas (por código) de un cliente."""
+    with almacen.candado:
+        todos = almacen._leer(_archivo_cuentas(), {})
+        dato = todos.get(cliente_id, {})
+        if lista is not None:
+            dato.update(lista=lista, traidas=datetime.now().isoformat(timespec="seconds"), error="")
+        if error:
+            dato["error"] = error
+        for lado, codigo in elegidas.items():
+            if lado not in ("debe", "haber"):
+                raise ValueError("Solo hay cuenta del debe y del haber.")
+            if not any(c["codigo"] == codigo for c in dato.get("lista", [])):
+                raise ValueError("Esa cuenta no está en el plan de cuentas que se trajo de Xubio.")
+            dato[lado] = codigo
+        todos[cliente_id] = dato
+        almacen._escribir(_archivo_cuentas(), todos)
+    return cuentas(cliente_id)
+
+
 def bloque(cliente: dict, periodo: str) -> dict:
     """El bloque de un cliente: lo que hay de él en el mes y, si están las ventas, la provisión."""
     dato = bajados(periodo).get(cliente["id"], {})
     salida = {"id": cliente["id"], "cliente": cliente["nombre"], "cuit": cliente["cuit"], "listo": False,
               "bajado": dato.get("cuando", "") if "ventas" in dato else "", "error": dato.get("error", ""),
-              "cantidad": 0, "base": 0.0, "anticipo": 0.0, "filas": [], "avisos": []}
+              "cantidad": 0, "base": 0.0, "anticipo": 0.0, "filas": [], "avisos": [],
+              "cuentas": cuentas(cliente["id"]), "asiento": dato.get("asiento", "")}
     if "ventas" not in dato:
         return salida
     liq = almacen.nueva(f"provision_{cliente['id']}_{periodo}", cliente, periodo)

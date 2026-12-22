@@ -78,6 +78,8 @@ export class PantallaLiquidacion {
   /** A qué sitios mandar los bots: solo donde falta algo; si está todo, a todos. */
   protected readonly paraBajar = computed(() => {
     const faltan = this.faltan().map((a) => a.clase);
+    // Con SIRTAC, si no está, también lo busca el bot de ARCA.
+    if (this.liq()?.sirtac && !this.liq()!.archivos.some((a) => a.clase === 'sirtac' && a.cargado)) faltan.push('sirtac');
     const con = FUENTES.filter((f) => f.clases.some((c) => faltan.includes(c)));
     const sitios = con.map((f) => f.clave);
     // El bot de ARCA ya pasa por SIFERE: solo se manda aparte si no hace falta nada más de ahí.

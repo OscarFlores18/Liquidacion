@@ -60,7 +60,7 @@ def _entrar(page: Page, pedido: Pedido) -> None:
         adentro.or_(continuar).first.wait_for(timeout=60000)
     except Exception:
         pedido.paso("Pide algo más: resolvelo en la ventana de Chrome y el bot sigue solo")
-        mostrar_ventana(page)
+        mostrar_ventana(page, pedido)
         adentro.or_(continuar).first.wait_for(timeout=ESPERA_PERSONA_MS)
     if continuar.is_visible():
         continuar.click()

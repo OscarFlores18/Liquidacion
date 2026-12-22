@@ -315,6 +315,20 @@ class Elegidos(BaseModel):
     ids: list[str]
 
 
+class CuentasAsiento(BaseModel):
+    debe: str
+    haber: str
+
+
+@app.put("/api/provision/cuentas/{cliente_id}")
+def elegir_cuentas_provision(cliente_id: str, datos: CuentasAsiento):
+    """Las cuentas del asiento de provisión de un cliente (por código), de las que se trajeron de Xubio."""
+    try:
+        return provision.guardar_cuentas(cliente_id, debe=datos.debe, haber=datos.haber)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @app.post("/api/provision/{periodo}/xubio/{tarea}")
 def provision_en_xubio(periodo: str, tarea: str, datos: Elegidos):
     """Bajar las ventas de Xubio, probar el asiento sin guardarlo o subirlo. Solo desde los botones."""

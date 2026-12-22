@@ -3428,3 +3428,39 @@ app-dos-hojas {
 /* El tilde de SIRTAC en Clientes y en la liquidación. */
 .cl-sirtac { align-self: end; padding-bottom: 6px; }
 .lq-sirtac { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 0.9rem; }
+/* SIRTAC a la vista: en la lista de clientes, al liquidar y en el encabezado de la liquidación. */
+.lq-chip-sirtac { display: inline-flex; align-items: center; gap: 4px; padding: 1px 10px; border: 1px solid #93c5fd; border-radius: 999px; background: #eff6ff; color: #1d4ed8; font: inherit; font-size: 0.8rem; font-weight: 700; cursor: pointer; vertical-align: middle; }
+.lq-chip-sirtac.lq-chip-no { border-color: var(--color-borde); background: transparent; color: var(--color-tenue); font-weight: 500; }
+.lq-chip-sirtac:hover { filter: brightness(0.97); }
+.lq-chip-mini { margin-left: 6px; padding: 0 7px; font-size: 0.7rem; cursor: default; }
+.fu-marca.fu-pide { background: #fef3c7; color: #92400e; }
+
+/* Provisión, paso 4: el asiento como lo muestra Xubio, con su buscador de cuentas. */
+.pv-una { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.pv-xu { margin: 8px 0; padding: 8px 10px 10px; border: 1px solid #d9dde3; border-radius: 4px; background: #fff; color: #333; font-family: 'Open Sans', Arial, sans-serif; font-size: 0.8rem; min-width: 0; }
+.pv-xu-arriba { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 6px; }
+.pv-xu-fila { display: grid; grid-template-columns: minmax(150px, 1.6fr) minmax(100px, 1fr) minmax(100px, 1fr) minmax(90px, 1.1fr); gap: 8px; align-items: center; padding: 4px 6px; border-bottom: 1px solid #ececec; }
+.pv-xu-cab { background: #f2f2f2; font-weight: 600; padding-block: 6px; }
+.pv-xu-caja { display: block; width: 100%; min-height: 26px; padding: 3px 6px; border: 1px solid #b9b9b9; border-radius: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: #fff; font: inherit; color: inherit; }
+.pv-xu-num { text-align: right; }
+.pv-xu-cuenta { position: relative; min-width: 0; }
+.pv-xu-cuenta input { padding-right: 22px; }
+.pv-xu-cuenta input:focus { outline: 1px solid #1a73c9; border-color: #1a73c9; }
+.pv-xu-flecha { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); color: #888; pointer-events: none; font-size: 0.7rem; }
+.pv-xu-lista { position: absolute; z-index: 30; top: calc(100% + 2px); left: 0; width: max(100%, 420px); max-height: 260px; overflow-y: auto; border: 1px solid #c8c8c8; background: #fff; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
+.pv-xu-op { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-bottom: 1px solid #ececec; cursor: pointer; }
+.pv-xu-op > span:last-child { color: #555; white-space: nowrap; }
+.pv-xu-op-marcada { background: #dceefb; }
+.pv-xu-rec { color: #d97706; }
+.pv-xu-nada { color: #888; cursor: default; }
+.pv-derecha, .pv-derecha > section, .pv-asientos, .pv-asiento, .pv-como { min-width: 0; }
+.pv-xu { max-width: 100%; }
+
+/* Provisión, paso 4: una pestaña por cliente. */
+.pv-tabs { display: flex; gap: 2px; margin-top: 8px; overflow-x: auto; overflow-y: hidden; padding-top: 1px; border-bottom: 1px solid #d9dde3; scrollbar-width: thin; }
+.pv-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; padding: 6px 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: #f2f2f2; color: #555; font: inherit; font-size: 0.8rem; cursor: pointer; flex: none; }
+.pv-tab:hover { background: #e8eef6; }
+.pv-tab-activa { margin-bottom: -1px; border-color: #d9dde3; background: #fff; color: #222; font-weight: 600; }
+.pv-tab-nombre { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pv-tab-ya { color: #15803d; font-weight: 700; }
+.pv-xu-con-tabs { margin-top: 0; border-top: 0; border-radius: 0 0 4px 4px; }

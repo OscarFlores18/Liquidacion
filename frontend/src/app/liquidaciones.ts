@@ -52,6 +52,7 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
                         <span class="nc-nombre">{{ c.nombre }}</span>
                         <span class="mono mf-tenue block text-xs">{{ c.cuit | cuit }}</span>
                       </span>
+                      @if (c.sirtac) { <span class="lq-chip-sirtac lq-chip-mini" title="Tiene SIRTAC: retenciones de tarjetas">SIRTAC</span> }
                       <span class="sr-only">{{ periodo() | periodo }}: {{ estados[nivelDe(c.id)].texto }}</span>
                     </button>
                   </li>
@@ -154,6 +155,7 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
         <div class="mf-panel nc-ejecutar">
           <p class="m-0 min-w-0 flex-1 text-sm">
             <strong>{{ cliente()?.nombre ?? 'Ningún cliente' }}</strong>
+            @if (cliente()?.sirtac) { <span class="lq-chip-sirtac lq-chip-mini" title="El Excel lleva la hoja «Sirtac» y el bot de ARCA la baja">Con SIRTAC</span> }
             @if (periodo()) { <span class="mf-tenue"> · {{ periodo() | periodo }}</span> } @else { <span class="mf-tenue"> · falta elegir el mes</span> }
           </p>
           <button type="button" class="mf-btn nc-boton" [disabled]="!listo() || ocupada()" (click)="avanzar()">{{ boton() }}</button>

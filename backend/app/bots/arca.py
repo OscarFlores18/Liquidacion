@@ -56,7 +56,7 @@ def _esperar(page: Page, pedido: Pedido, selector: str) -> None:
             avisado = True
             que = "un captcha" if pantalla["captcha"] else "un paso extra"
             pedido.paso(f"Pide {que}: completalo en la ventana de Chrome, sin cerrarla. El bot espera 5 minutos y sigue solo")
-            mostrar_ventana(page)
+            mostrar_ventana(page, pedido)
         if time.monotonic() - inicio > (ESPERA_PERSONA_MS / 1000 if pide else ESPERA_INGRESO_S):
             raise FalloBot(f"No se pudo entrar a ARCA. La pantalla decía: «{pantalla['texto'][:200]}».")
 

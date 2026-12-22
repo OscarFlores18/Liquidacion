@@ -1,8 +1,9 @@
 """Los bots de Xubio de la provisión de IIBB, en segundo plano y de a una tarea por vez:
 
-- «bajar»: el Libro IVA Ventas del mes de cada cliente elegido (solo consulta);
+- «bajar»: el Libro IVA Ventas del mes de cada cliente elegido y, de paso, su plan de cuentas (solo consulta);
+- «cuentas»: solo el plan de cuentas de la empresa de cada uno, para elegir las del asiento (solo consulta);
 - «probar»: llena el asiento de cada uno y no lo guarda;
-- «subir»: llena el asiento y lo guarda. Si el del mes ya está en Xubio, no carga otro.
+- «subir»: llena el asiento y lo guarda. Si el del mes ya está en Xubio, frena con ese cliente y avisa.
 
 Las fotos de cómo quedó cada asiento quedan solo en memoria: muestran datos del cliente.
 """
@@ -14,10 +15,10 @@ from datetime import datetime
 
 from . import almacen, credenciales, provision
 from .bots import xubio_asiento
-from .bots.comun import Cancelado, Pedido, explicar
+from .bots.comun import Cancelado, Pedido, correr, explicar
 from .lectores import ArchivoInvalido, leer
 
-TAREAS = {"bajar": "Bajando ventas de Xubio", "probar": "Probando el asiento en Xubio", "subir": "Subiendo el asiento a Xubio"}
+TAREAS = {"bajar": "Bajando ventas de Xubio", "cuentas": "Trayendo las cuentas de Xubio", "probar": "Probando el asiento en Xubio", "subir": "Subiendo el asiento a Xubio"}
 
 _candado = threading.Lock()
 _cancelar = threading.Event()
@@ -53,14 +54,14 @@ def _marcar(id_: str, **datos) -> None:
 def iniciar(tarea: str, periodo: str, ids: list[str]) -> None:
     if tarea not in TAREAS:
         raise ValueError("No se sabe qué hacer.")
-    if tarea == "bajar":
+    if tarea in ("bajar", "cuentas"):
         lista = [{"id": c["id"], "nombre": c["nombre"], "cuit": c["cuit"]} for c in almacen.clientes() if c["id"] in ids]
         filas = [{"id": c["id"], "cliente": c["nombre"], "importe": 0.0} for c in lista]
     else:
         lista = [b for b in provision.elegidos(periodo, ids) if b["anticipo"] > 0]
         filas = [{"id": b["id"], "cliente": b["cliente"], "importe": b["anticipo"]} for b in lista]
     if not lista:
-        raise ValueError("Elegí al menos un cliente." if tarea == "bajar" else "Elegí al menos un cliente con las ventas bajadas y anticipo en el mes.")
+        raise ValueError("Elegí al menos un cliente." if tarea in ("bajar", "cuentas") else "Elegí al menos un cliente con las ventas bajadas y anticipo en el mes.")
     cuenta = credenciales.leer(credenciales.XUBIO)
     if not cuenta:
         raise ValueError("Falta cargar la clave de Xubio en Clientes.")
@@ -72,7 +73,9 @@ def iniciar(tarea: str, periodo: str, ids: list[str]) -> None:
         _estado.update(activa=True, tarea=tarea, periodo=periodo, registro=[], clientes=[
             {**f, "estado": "pendiente", "detalle": "", "ya": None, "foto": False} for f in filas])
     primero = filas[0]
-    pedido = Pedido(cliente=primero["cliente"], cuit="", periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar)
+    pedido = Pedido(cliente=primero["cliente"], cuit="", periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar,
+                    # La prueba es para ver cómo llena el asiento: con Chrome a la vista. Lo demás, oculto.
+                    visible=tarea == "probar")
     threading.Thread(target=_correr, args=(tarea, pedido, lista), daemon=True).start()
 
 
@@ -80,6 +83,8 @@ def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
     def asiento(id_: str, situacion: str, detalle: str, ya: str | None, imagen: bytes | None) -> None:
         if imagen:
             _fotos[id_] = imagen
+        if tarea == "subir" and situacion in ("ok", "ya") and ya:
+            provision.anotar(pedido.periodo, id_, asiento=ya)
         _marcar(id_, estado=situacion, detalle=detalle, ya=ya, foto=bool(imagen))
 
     def ventas(id_: str, nombre: str, datos: bytes | None, error: str) -> None:
@@ -99,6 +104,14 @@ def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
         provision.anotar(pedido.periodo, id_, ventas=comprobantes, archivo=nombre, error="")
         _marcar(id_, estado="ok", detalle=f"{len(comprobantes)} comprobantes de venta." if comprobantes else "No hubo ventas en el mes.")
 
+    def traer_cuentas(id_: str, lista_: list[dict], error: str = "") -> None:
+        if lista_:
+            provision.guardar_cuentas(id_, lista_)
+        if tarea == "cuentas":
+            if error:
+                provision.guardar_cuentas(id_, error=error)
+            _marcar(id_, estado="error" if error else "ok", detalle=error or f"{len(lista_)} cuentas en Xubio.")
+
     nombres = {(x.get("cliente") or x.get("nombre")): x["id"] for x in lista}
     original = pedido.paso
 
@@ -112,9 +125,13 @@ def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
     motivo = ""
     try:
         if tarea == "bajar":
-            xubio_asiento.bajar_ventas(pedido, lista, ventas)
+            correr(pedido, lambda: xubio_asiento.bajar_ventas(pedido, lista, ventas, traer_cuentas))
+        elif tarea == "cuentas":
+            correr(pedido, lambda: xubio_asiento.bajar_cuentas(pedido, lista, traer_cuentas))
         else:
-            xubio_asiento.subir(pedido, lista, tarea == "subir", asiento)
+            for b in lista:
+                b["debe"], b["haber"] = b["cuentas"]["debe"], b["cuentas"]["haber"]
+            correr(pedido, lambda: xubio_asiento.subir(pedido, lista, tarea == "subir", asiento))
     except Cancelado:
         motivo = "Se canceló."
     except Exception as e:  # noqa: BLE001 - el motivo va a los clientes que no llegaron
