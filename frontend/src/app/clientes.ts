@@ -6,7 +6,7 @@ import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, Sis
 import { Avisos, CampoCuenta, CampoImporte } from './core/ui';
 
 const NUEVO: DatosCliente = {
-  nombre: '', cuit: '', categoria: 'ri',
+  nombre: '', cuit: '', categoria: 'ri', sirtac: false,
   jurisdicciones: [{ codigo: 901, coeficiente: 0, alicuota: 3 }, { codigo: 902, coeficiente: 0, alicuota: 1.5 }],
 };
 
@@ -97,6 +97,10 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
               <select #cat class="mf-select" [value]="datos().categoria ?? 'ri'" (change)="cambiar({ categoria: $any(cat.value) })">
                 <option value="ri">Resp. Inscripto</option><option value="mono">Monotributista</option>
               </select>
+            </label>
+            <label class="mf-check cl-sirtac" title="Retenciones de tarjetas de crédito y débito, en SIFERE: Deducciones, SIRTAC">
+              <input type="checkbox" [checked]="!!datos().sirtac" (change)="cambiar({ sirtac: $any($event.target).checked })" />
+              <span>Tiene SIRTAC<small class="mf-tenue block">Retenciones de tarjetas: el Excel suma la hoja «Sirtac»</small></span>
             </label>
           </div>
 
@@ -205,7 +209,7 @@ export class PantallaClientes {
   }
 
   private abrir(c: Cliente | null): void {
-    const datos: DatosCliente = c ? { nombre: c.nombre, cuit: c.cuit, categoria: c.categoria ?? 'ri', jurisdicciones: c.jurisdicciones } : NUEVO;
+    const datos: DatosCliente = c ? { nombre: c.nombre, cuit: c.cuit, categoria: c.categoria ?? 'ri', sirtac: !!c.sirtac, jurisdicciones: c.jurisdicciones } : NUEVO;
     this.elegidoId.set(c?.id ?? null);
     this.datos.set(datos);
     this.original.set(datos);

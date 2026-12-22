@@ -13,7 +13,7 @@ from urllib.parse import urljoin
 
 from playwright.sync_api import Page
 
-from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, ir, navegador
+from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, ir, mostrar_ventana, navegador
 
 INGRESO = (
     "https://connect.visma.com/?returnUrl=%2Fconnect%2Fauthorize%2Fcallback%3Fredirect_uri%3Dhttps%253A%252F%252Fxubio.com"
@@ -60,6 +60,7 @@ def _entrar(page: Page, pedido: Pedido) -> None:
         adentro.or_(continuar).first.wait_for(timeout=60000)
     except Exception:
         pedido.paso("Pide algo más: resolvelo en la ventana de Chrome y el bot sigue solo")
+        mostrar_ventana(page)
         adentro.or_(continuar).first.wait_for(timeout=ESPERA_PERSONA_MS)
     if continuar.is_visible():
         continuar.click()

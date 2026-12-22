@@ -73,6 +73,11 @@ ESTILOS: dict[str, dict] = {
     "ptotal": {"fill": PatternFill("solid", start_color="D6DCE4")},
     "ptotalc": {"fill": PatternFill("solid", start_color="D6DCE4"), "alignment": _CENTRO},
     "lderecha": {"border": Border(right=_FINO)},
+    # La tabla de la hoja «Sirtac», como la muestra SIFERE.
+    "stcab": {"font": Font(bold=True, size=10), "alignment": _CENTRO, "border": _CAJA},
+    "sttotal": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EEECE1"), "border": _CAJA},
+    "stfila": {"border": Border(left=_FINO, right=_FINO, bottom=_FINO)},
+    "stpar": {"fill": PatternFill("solid", start_color="F2F2F2"), "border": Border(left=_FINO, right=_FINO, bottom=_FINO)},
     "control": {"alignment": Alignment(horizontal="right")},  # verde o rojo según lo que dé
     "subtotalblanco": {"font": Font(bold=True, size=10), "border": Border(top=_FINO, bottom=_FINO)},
 }

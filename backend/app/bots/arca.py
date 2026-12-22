@@ -9,7 +9,7 @@ from playwright.sync_api import Error, Page
 
 from ..lectores import numero
 from ..periodos import mes_anterior
-from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, a_https, caida, contenido, elegir_cuit, esperar_alguno, esperar_red, ir, navegador
+from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, a_https, mostrar_ventana, caida, contenido, elegir_cuit, esperar_alguno, esperar_red, ir, navegador
 
 ESPERA_INGRESO_S = 60
 _ERROR_INGRESO = re.compile(
@@ -56,6 +56,7 @@ def _esperar(page: Page, pedido: Pedido, selector: str) -> None:
             avisado = True
             que = "un captcha" if pantalla["captcha"] else "un paso extra"
             pedido.paso(f"Pide {que}: completalo en la ventana de Chrome, sin cerrarla. El bot espera 5 minutos y sigue solo")
+            mostrar_ventana(page)
         if time.monotonic() - inicio > (ESPERA_PERSONA_MS / 1000 if pide else ESPERA_INGRESO_S):
             raise FalloBot(f"No se pudo entrar a ARCA. La pantalla decía: «{pantalla['texto'][:200]}».")
 
@@ -268,14 +269,12 @@ def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False) -> None:
     pedido.intentar("Saldos a favor del mes anterior", hoja, lambda: _saldos(hoja, pedido))
     if solo_saldos:
         return
-    for ente, href, boton in (
-        ("SIRCREB", "srbPadron.do?method=buscarIn",
-         'a[onclick*="printPdf"], img[title*="pdf" i], a:has-text("Generar PDF"), a:has-text("PDF")'),
-        ("SIRTAC", "srtPadron.do?method=buscarIn",
-         'a[onclick*="printXls"], a[href*="printXls"], a[onclick*="xls" i], a[href*="xls" i], '
-         'img[title*="excel" i], img[title*="xls" i], a:has-text("Excel"), a:has-text("Exportar")'),
-    ):
-        pedido.intentar(ente, hoja, lambda e=ente, h=href, b=boton: _sifere(hoja, pedido, e, h, b))
+    pdf = 'a[onclick*="printPdf"], img[title*="pdf" i], a:has-text("Generar PDF"), a:has-text("PDF")'
+    # SIRTAC solo si el cliente lo tiene. En «Ver Retenciones» está la distribución por jurisdicción;
+    # Utilitarios ofrece solo el PDF, que trae esa misma tabla.
+    sitios = [("SIRCREB", "srbPadron.do?method=buscarIn")] + ([("SIRTAC", "srtPadron.do?method=buscarIn")] if pedido.sirtac else [])
+    for ente, href in sitios:
+        pedido.intentar(ente, hoja, lambda e=ente, h=href: _sifere(hoja, pedido, e, h, pdf))
 
 
 def bajar(pedido: Pedido) -> None:

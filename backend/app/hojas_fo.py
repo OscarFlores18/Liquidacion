@@ -447,22 +447,59 @@ def recaudaciones(liq: dict, refs: dict) -> Hoja:
         h.corrimientos[f"B{f}"] = (15, 0)
     else:
         h.poner(f"B{f}", "Falta el PDF de SIRCREB: el bot de ARCA lo baja de SIFERE (Deducciones, SIRCREB, Retenciones y coeficientes).")
-    titulos = ["Jurisdicción", "Monto retenido"] + (["Tarjetas (SIRTAC)"] if tarjeta else [])
+    # Con SIRTAC, la tarjeta sale de la hoja «Sirtac» y la columna R junta las dos: es lo que va a la Liq.
+    con_sirtac = tiene_sirtac(liq)
+    titulos = ["Jurisdicción", "SIRCREB", "SIRTAC", "SIRCREB y SIRTAC"] if con_sirtac else ["Jurisdicción", "Monto retenido"]
     for i, titulo in enumerate(titulos):
         h.poner(f"{_sig('O', i)}{f}", titulo, "lcab")
     for r, codigo in enumerate(codigos, start=f + 1):
         h.poner(f"O{r}", f"{codigo} - {JURISDICCIONES.get(codigo, '')}")
         h.poner(f"P{r}", round(sum(m["importe"] for m in banco if m["impuesto"] == codigo), 2), formato="dos")
-        celdas = [f"Sircreb!P{r}"]
-        if tarjeta:
-            h.poner(f"Q{r}", round(sum(m["importe"] for m in tarjeta if m["impuesto"] == codigo), 2), formato="dos")
-            celdas.append(f"Sircreb!Q{r}")
-        refs["recaudacion", codigo] = "+".join(celdas)
+        if con_sirtac:
+            h.poner(f"Q{r}", f"={refs['sirtac', codigo]}", formato="dos")
+            h.poner(f"R{r}", f"=P{r}+Q{r}", formato="dos")
+            refs["recaudacion", codigo] = f"Sircreb!R{r}"
+        else:
+            refs["recaudacion", codigo] = f"Sircreb!P{r}"
     total = f + 1 + len(codigos)
     h.poner(f"O{total}", "Total", "lamarillo")
-    for col in "PQ"[: len(titulos) - 1]:
+    for col in "PQR"[: len(titulos) - 1]:
         _total(h, f"{col}{total}", f + 1, total - 1)
     h.marcos.append(f"O{f}:{_sig('O', len(titulos) - 1)}{total}")
+    return h
+
+
+_NOMBRES_SIFERE = {901: "Ciudad Autónoma de Buenos Aires"}
+
+
+def tiene_sirtac(liq: dict) -> bool:
+    """Si el Excel lleva la hoja «Sirtac»: lo dice el cliente, o hay retenciones de tarjetas cargadas."""
+    return bool(liq.get("sirtac")) or any(m["clase"] in ("sirtac", "arba_tarj") and m["origen"] == "organismo" for m in liq["movimientos"])
+
+
+def sirtac(liq: dict, refs: dict) -> Hoja:
+    """Las retenciones de tarjetas (SIRTAC) como las muestra SIFERE: el monto distribuido a cada jurisdicción."""
+    movs = liq["movimientos"]
+    clases = presentes(movs)
+    tarjeta = [m for m in movs if m["tipo"] == "recaudacion" and m["origen"] == "organismo" and m["clase"] in ("sirtac", "arba_tarj")
+               and se_toma(m, clases)]
+    h = Hoja("Sirtac", [44, 20, 16, 24, 24, 24, 24, 14], letra=10)
+    _encabezado(h, "C", "G", "H")
+    mes = f"{liq['periodo'][5:]}/{liq['periodo'][:4]}"
+    h.poner("A5", f"SIFERE - SIRTAC - INCLUSIONES Y RETENCIONES - {mes}", "lnegrita", hasta="B5")
+    h.poner("A6", "Monto distribuido", "stcab", hasta="B6")
+    h.poner("A7", "Total", "sttotal")
+    h.poner("B7", "=SUM(B8:B31)", "sttotal", "pesos")
+    for i, codigo in enumerate(range(901, 925)):
+        r = 8 + i
+        estilo = "stpar" if i % 2 else "stfila"
+        h.poner(f"A{r}", f"{codigo} - {_NOMBRES_SIFERE.get(codigo, JURISDICCIONES.get(codigo, ''))}", estilo)
+        h.poner(f"B{r}", round(sum(m["importe"] for m in tarjeta if m["impuesto"] == codigo), 2), estilo, "pesos")
+        refs["sirtac", codigo] = f"Sirtac!B{r}"
+    if not tarjeta and not any(a["clase"] == "sirtac" for a in liq.get("archivos", [])):
+        h.poner("A33", "Falta lo de SIRTAC: el bot de ARCA lo baja de SIFERE (Deducciones, SIRTAC, Inclusiones y Retenciones, «Ver Retenciones»).", hasta="E33")
+    elif not any(m["clase"] == "sirtac" for m in tarjeta):
+        h.poner("A33", "Sale de lo que informa ARBA de tarjetas: no está lo de SIRTAC de SIFERE.", hasta="E33")
     return h
 
 
@@ -513,8 +550,10 @@ def armar(liq: dict) -> tuple[list[Hoja], dict, dict, object]:
     hoja_v, refs_v = ventas(liq, mes)
     hoja_c, refs_c = compras(liq, mes)
     refs: dict = {}
+    # La de SIRTAC va antes, aunque quede detrás de Sircreb: Sircreb toma sus montos.
+    hoja_sirtac = sirtac(liq, refs) if tiene_sirtac(liq) else None
     detalle = [percepciones_iibb(movs, nombres, refs), retenciones_iibb(movs, nombres, refs), recaudaciones(liq, refs),
-               iva(movs, f"{mes[:2]}/{mes[2:]}", refs)]
+               *([hoja_sirtac] if hoja_sirtac else []), iva(movs, f"{mes[:2]}/{mes[2:]}", refs)]
     clases = presentes(movs)
     siempre = {(901, "percepcion"): "agip_per", (901, "retencion"): "agip_ret", (902, "percepcion"): "arba_per", (902, "retencion"): "arba_ret"}
 

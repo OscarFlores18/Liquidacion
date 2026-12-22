@@ -100,7 +100,7 @@ def _un_sitio(sitio: str, liq: dict, cliente: dict) -> None:
     if not cuenta:
         return _marcar(sitio, "error", f"Falta la clave de {SITIOS[_cuenta_de(sitio)][0]} en Clientes.")
     pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=liq["periodo"], usuario=cuenta[0], clave=cuenta[1],
-                    jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]],
+                    jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]], sirtac=bool(liq.get("sirtac")),
                     avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar)
     cancelado = False
     try:

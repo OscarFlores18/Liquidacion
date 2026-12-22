@@ -306,11 +306,11 @@ export class PantallaProvision {
     if (tarea === 'subir') {
       const detalle = lista.map((c) => `${c.cliente}: $ ${c.anticipo.toLocaleString('es-AR', { minimumFractionDigits: 2 })}`).join(' · ');
       const si = await this.avisos.confirmar(`¿Crear el asiento de provisión en Xubio de ${quienes}?`,
-        `Se abre Chrome, entra a Xubio y guarda el asiento con fecha ${this.ultimoDia()}. ${detalle}. Si el del mes ya está, no se carga otro.`, 'Crear los asientos');
+        `El bot entra a Xubio en segundo plano y guarda el asiento con fecha ${this.ultimoDia()}. ${detalle}. Si el del mes ya está, no se carga otro.`, 'Crear los asientos');
       if (!si) return;
     } else if (tarea === 'probar') {
       const si = await this.avisos.confirmar(`¿Probar la carga en Xubio de ${quienes}?`,
-        `Se abre Chrome, entra a Xubio y llena el asiento con fecha ${this.ultimoDia()}. No se guarda nada: es para ver cómo queda.`, 'Probar');
+        `El bot entra a Xubio en segundo plano y llena el asiento con fecha ${this.ultimoDia()}. No se guarda nada: es para ver cómo queda.`, 'Probar');
       if (!si) return;
     }
     try {

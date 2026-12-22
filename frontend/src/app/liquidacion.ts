@@ -72,7 +72,7 @@ export class PantallaLiquidacion {
       const fallo = !!bot?.problemas.length && bot.estado !== 'procesando' && !!bot.desde;
       const archivos = this.liq()!.archivos.filter((a) => f.clases.includes(a.clase))
         .map((a) => ({ ...a, viejo: fallo && !!a.cargado && a.cargado.cargado < bot!.desde }));
-      return { ...f, bot, avance: propio ?? 'Abriendo Chrome…', archivos };
+      return { ...f, bot, avance: propio ?? 'Arrancando…', archivos };
     });
   });
   /** A qué sitios mandar los bots: solo donde falta algo; si está todo, a todos. */
@@ -165,11 +165,11 @@ export class PantallaLiquidacion {
   protected async cambiar(parte: Partial<Manual>): Promise<void> {
     const nueva = { ...this.liq()!, ...parte };
     this.liq.set(nueva);
-    const { categoria, jurisdicciones, transporte, iva, vencimiento } = nueva;
+    const { categoria, sirtac, jurisdicciones, transporte, iva, vencimiento } = nueva;
     const este = ++this.pedido;
     this.guardando.set(true);
     try {
-      const guardada = await this.api.guardar(nueva.id, { categoria, jurisdicciones, transporte, iva, vencimiento });
+      const guardada = await this.api.guardar(nueva.id, { categoria, sirtac, jurisdicciones, transporte, iva, vencimiento });
       // Si mientras tanto se cambió otra cosa, manda la respuesta más nueva.
       if (este === this.pedido) this.liq.set(guardada);
     } catch (e) {

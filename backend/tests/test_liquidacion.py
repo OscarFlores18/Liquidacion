@@ -999,3 +999,34 @@ def test_xubio_lee_la_empresa_del_estudio_y_avisa_acceso_denegado():
     pedido = type("Q", (), {"seguir": lambda s: None, "cliente": "Estudio SA"})()
     with pytest.raises(FalloBot, match="Acceso denegado"):
         xubio._esperar_pantalla(pagina, pedido, type("L", (), {"count": lambda s: 0})(), "el Libro IVA Ventas")
+
+
+def test_con_sirtac_va_la_hoja_sirtac_y_la_liq_suma_sircreb_y_sirtac():
+    """Con el tilde de SIRTAC: hoja «Sirtac» con el monto distribuido, Sircreb junta las dos y la Liq toma ese total."""
+    liq = almacen.liquidacion(importar()["id"])
+    assert liq["sirtac"] is False and "Sirtac" not in valores(excel.generar(liq))
+    tarjeta = lectores._movimiento("sirtac", "recaudacion", 902, 5903.6, nombre="SIRTAC")
+    con = {**liq, "sirtac": True, "movimientos": liq["movimientos"] + [tarjeta]}
+    h = valores(excel.generar(con))
+    srt, sir, hoja = h["Sirtac"], h["Sircreb"], h["Liq 102026"]
+    assert [srt[x].value for x in ("A6", "A7", "B7", "A8", "A9", "B9", "A31")] == \
+        ["Monto distribuido", "Total", 5903.6, "901 - Ciudad Autónoma de Buenos Aires", "902 - Buenos Aires", 5903.6, "924 - Tucumán"]
+    assert [sir[x].value for x in ("O28", "P28", "Q28", "R28")] == ["Jurisdicción", "SIRCREB", "SIRTAC", "SIRCREB y SIRTAC"]
+    assert (sir["P30"].value, sir["Q30"].value, sir["R30"].value) == (200, 5903.6, 6103.6)
+    assert hoja["L13"].value == "SIRCREB y SIRTAC" and hoja["L16"].value == 6103.6
+    formulas = openpyxl.load_workbook(io.BytesIO(excel.generar(con)))
+    assert formulas["Liq 102026"]["L16"].value == "=Sircreb!R30" and formulas["Sircreb"]["Q30"].value == "=Sirtac!B9"
+    # Lo que calcula la página da lo mismo que el Excel.
+    r = calculo.calcular(con)
+    assert float(next(f for f in r["iibb"]["filas"] if f["codigo"] == 902)["recaudaciones"]) == 6103.6
+    # Sin lo de SIRTAC cargado, avisa.
+    assert any(c["titulo"] == "Falta lo de SIRTAC" for c in calculo.calcular({**liq, "sirtac": True})["controles"])
+
+
+def test_el_tilde_de_sirtac_pasa_del_cliente_a_la_liquidacion():
+    liq = importar()
+    cliente = almacen.cliente(liq["cliente_id"])
+    r = api.put(f"/api/clientes/{cliente['id']}", json={**{k: cliente[k] for k in ("nombre", "cuit", "categoria", "jurisdicciones")}, "sirtac": True})
+    assert r.status_code == 200 and r.json()["sirtac"] is True
+    nueva = api.post("/api/liquidaciones", json={"cliente_id": cliente["id"], "periodo": "2026-11"}).json()
+    assert nueva["sirtac"] is True

@@ -20,6 +20,8 @@ export interface DatosCliente {
   nombre: string;
   cuit: string;
   categoria?: Categoria;
+  /** Si le hacen retenciones de tarjetas: el Excel lleva la hoja «Sirtac». */
+  sirtac?: boolean;
   jurisdicciones: JurisdiccionCliente[];
 }
 
@@ -60,6 +62,7 @@ export interface Jurisdiccion extends JurisdiccionCliente {
 
 export interface Manual {
   categoria?: Categoria;
+  sirtac?: boolean;
   jurisdicciones: Jurisdiccion[];
   transporte: { base: number; alicuota: number };
   iva: { ajuste_cf: number; saldo_tecnico: number; saldo_libre: number; compensaciones: number };

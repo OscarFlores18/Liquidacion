@@ -83,6 +83,8 @@ class Cliente(BaseModel):
     nombre: str = Field(min_length=1, max_length=120)
     cuit: str
     categoria: Categoria = "ri"
+    # Si le hacen retenciones de tarjetas (SIRTAC): suma la hoja «Sirtac» al Excel.
+    sirtac: bool = False
     jurisdicciones: list[JurisdiccionCliente] = []
 
     _repetidas = field_validator("jurisdicciones")(_sin_repetidas)
@@ -125,6 +127,7 @@ class Manual(BaseModel):
     """Lo que carga la persona; lo demás sale de los archivos."""
 
     categoria: Categoria = "ri"
+    sirtac: bool = False
     jurisdicciones: list[Jurisdiccion]
     transporte: Transporte
     iva: Iva

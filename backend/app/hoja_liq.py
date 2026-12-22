@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date
 
 from .borrador import Hoja
+from .hojas_fo import tiene_sirtac
 from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista
 
 FILA_JURISDICCION = {901: 14, 902: 16, **{c: 17 + i for i, c in enumerate(range(903, 925))}}
@@ -59,7 +60,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     # --- IIBB
     h.poner("A12", "LIQUIDACIÓN IIBB", "lnegrita")
     for i, texto in enumerate(("Jurisdicción", "COEFICIENTE", "IMPONIBLE", "SIN COEFICIENTE", "NETO", "IVA", "TOTAL", "ALICUOTA", "IMPUESTO", "RETENCIONES",
-                               "PERCEPCIONES", "RECAUDAC BCRIA", "A PAGAR", "A FAVOR", "A FAVOR ANT", "Pago")):
+                               "PERCEPCIONES", "SIRCREB y SIRTAC" if tiene_sirtac(liq) else "RECAUDAC BCRIA", "A PAGAR", "A FAVOR", "A FAVOR ANT", "Pago")):
         h.poner(f"{chr(65 + i)}13", texto, "lcab")
     transporte = liq["transporte"]
     for codigo, f in FILA_JURISDICCION.items():

@@ -341,6 +341,10 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
     if faltan:
         agregar("aviso", f"Falta cargar: {', '.join(faltan)}",
                 "Hasta tenerlos, el importe a pagar puede estar de más.", "Cargalos en Archivos. Si en el mes no hubo, marcá «No hubo en el mes».")
+    if liq.get("sirtac") and "sirtac" not in cargadas:
+        agregar("aviso", "Falta lo de SIRTAC",
+                "El cliente tiene SIRTAC (retenciones de tarjetas) y no está cargado: la hoja «Sirtac» queda en cero.",
+                "Traelo con el bot de ARCA (SIFERE, Deducciones, SIRTAC) o cargá el PDF en Archivos.")
     if not any(dec(j.get("saldo_anterior")) for j in liq["jurisdicciones"]) \
             and not any(dec(liq.get("iva", {}).get(k)) for k in ("saldo_tecnico", "saldo_libre")):
         agregar("aviso", "Los saldos a favor del mes anterior están en cero",

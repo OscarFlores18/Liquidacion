@@ -88,6 +88,9 @@ def liquidacion(id_: str) -> dict:
     datos = _leer(_ruta(id_), None)
     if datos is None:
         raise NoExiste("La liquidación no existe.")
+    if "sirtac" not in datos:
+        # Las de antes de la opción: lo que diga la ficha del cliente.
+        datos["sirtac"] = bool(next((c.get("sirtac") for c in clientes() if c["id"] == datos.get("cliente_id")), False))
     return datos
 
 
@@ -123,7 +126,7 @@ def nueva(id_: str, cliente_: dict, periodo: str, previos: dict | None = None) -
     previos = previos or {"iibb": {}, "saldo_tecnico": 0.0, "saldo_libre": 0.0}
     return {
         "id": id_, "cliente_id": cliente_.get("id", ""), "cliente": cliente_["nombre"], "cuit": cliente_["cuit"],
-        "categoria": cliente_.get("categoria", "ri"), "periodo": periodo, "vencimiento": None,
+        "categoria": cliente_.get("categoria", "ri"), "sirtac": bool(cliente_.get("sirtac")), "periodo": periodo, "vencimiento": None,
         "jurisdicciones": [{**j, "ajuste_base": 0.0, "saldo_anterior": previos["iibb"].get(str(j["codigo"]), 0.0)}
                            for j in cliente_["jurisdicciones"]],
         "transporte": {"base": 0.0, "alicuota": 2.0},

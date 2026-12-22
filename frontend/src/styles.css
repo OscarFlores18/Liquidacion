@@ -3419,3 +3419,12 @@ app-dos-hojas {
 .pv-xl-pestanas .pv-xl-activa { border-bottom-color: #107c41; background: #fff; color: #107c41; font-weight: 700; }
 .pv-xl-lee { margin: 10px 20px 16px; font-size: 0.9rem; }
 .pv-xl-aviso { margin: 0 20px; }
+
+/* Hoja «Sirtac»: la tabla de SIFERE. */
+.pl-hoja .pl-stcab { border: 1px solid #000; font-weight: 700; text-align: center; }
+.pl-hoja .pl-sttotal { border: 1px solid #000; background: #eeece1; font-weight: 700; }
+.pl-hoja .pl-stfila { border: 1px solid #bfbfbf; border-top: 0; }
+.pl-hoja .pl-stpar { border: 1px solid #bfbfbf; border-top: 0; background: #f2f2f2; }
+/* El tilde de SIRTAC en Clientes y en la liquidación. */
+.cl-sirtac { align-self: end; padding-bottom: 6px; }
+.lq-sirtac { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; font-size: 0.9rem; }

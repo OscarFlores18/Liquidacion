@@ -250,6 +250,9 @@
               title="Al monotributista se le toma como base el total facturado">
               <option value="ri">Resp. Inscripto</option><option value="mono">Monotributista</option>
             </select>
+            <label class="mf-check lq-sirtac" title="Retenciones de tarjetas (SIFERE: Deducciones, SIRTAC). Con el tilde, el Excel lleva la hoja «Sirtac» y el bot de ARCA la baja">
+              <input type="checkbox" [checked]="!!l.sirtac" (change)="cambiar({ sirtac: $any($event.target).checked })" /> Tiene SIRTAC
+            </label>
             <select #otra class="mf-select mf-ajustable" aria-label="Agregar jurisdicción" (change)="agregar(otra)">
               <option value="">Agregar jurisdicción…</option>
               @for (j of disponibles(); track j[0]) { <option [value]="j[0]">{{ j[0] }} {{ j[1] }}</option> }

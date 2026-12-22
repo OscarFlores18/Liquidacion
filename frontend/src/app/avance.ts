@@ -23,7 +23,7 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
       <div class="mf-panel-titulo">
         <h2 id="t-avance">{{ descarga().activa ? 'Bajando los archivos' : conError() ? 'Terminó, con problemas' : 'Terminó la descarga' }}</h2>
         @if (descarga().activa) {
-          <span class="mf-sub">Los bots trabajan en una ventana de Chrome: no la cierres. Solo consultan y descargan</span>
+          <span class="mf-sub">Los bots trabajan en segundo plano, sin mostrar Chrome: si un sitio pide algo, aparece la ventana. Solo consultan y descargan</span>
           <div class="mf-filtros"><button type="button" class="mf-btn mf-btn-rojo mf-btn-chico" (click)="frenar.emit()">Frenar los bots</button></div>
         }
       </div>
@@ -90,7 +90,7 @@ export class Avance {
   protected readonly ahora = computed(() => {
     const ultimo = this.descarga().registro.at(-1)?.texto ?? '';
     const i = ultimo.indexOf(': ');
-    if (i < 0) return { sitio: '', que: this.descarga().activa ? 'Abriendo Chrome…' : '—' };
+    if (i < 0) return { sitio: '', que: this.descarga().activa ? 'Arrancando…' : '—' };
     const enCurso = this.etapas().find((e) => e.estado === 'procesando');
     return { sitio: enCurso?.nombre ?? ultimo.slice(0, i), que: ultimo.slice(i + 2) };
   });

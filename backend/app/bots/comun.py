@@ -43,6 +43,8 @@ class Pedido:
     usuario: str
     clave: str = field(repr=False)
     jurisdicciones: list[int] = field(default_factory=list)
+    # Si hay que bajar las retenciones de tarjetas de SIFERE.
+    sirtac: bool = False
     avisar: Callable[[str], None] = print
     cancelar: threading.Event = field(default_factory=threading.Event)
     # Lo que se va logrando: si el bot frena a mitad de camino, esto igual se carga.
@@ -179,12 +181,33 @@ def _atajo_https() -> Iterator[str]:
         servidor.server_close()
 
 
+# Los bots trabajan con Chrome fuera de la pantalla; si un sitio pide algo a una persona, la ventana aparece.
+# Para verlos trabajar: LIQUIDACION_BOT_VISIBLE=1.
+_VISIBLE = os.environ.get("LIQUIDACION_BOT_VISIBLE") == "1"
+_FUERA = ["--window-position=-32000,-32000", "--window-size=1400,900",
+          # Que Chrome no frene la página por estar tapada o fuera de la pantalla.
+          "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling"]
+
+
+def mostrar_ventana(page: Page) -> None:
+    """Trae la ventana de Chrome a la pantalla, maximizada: hace falta que alguien complete algo."""
+    try:
+        cdp = page.context.new_cdp_session(page)
+        ventana = cdp.send("Browser.getWindowForTarget")["windowId"]
+        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"windowState": "normal"}})
+        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"left": 40, "top": 40, "width": 1400, "height": 900}})
+        cdp.send("Browser.setWindowBounds", {"windowId": ventana, "bounds": {"windowState": "maximized"}})
+        page.bring_to_front()
+    except Exception:  # noqa: BLE001 - sin poder mostrarla, el bot igual espera
+        pass
+
+
 @contextmanager
 def navegador(pedido: Pedido) -> Iterator[Page]:
     with _atajo_https() as atajo, sync_playwright() as p:
         chrome = p.chromium.launch(
             headless=os.environ.get("LIQUIDACION_BOT_OCULTO") == "1", channel="chrome",
-            args=["--start-maximized", "--disable-extensions", "--password-store=basic", atajo])
+            args=[*(["--start-maximized"] if _VISIBLE else _FUERA), "--disable-extensions", "--password-store=basic", atajo])
         try:
             contexto = chrome.new_context(no_viewport=True, accept_downloads=True)
             contexto.on("request", lambda r: _anotar(pedido, r))
