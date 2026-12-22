@@ -8,7 +8,7 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
-from app import almacen, borrador, calculo, descargas, excel, lectores
+from app import almacen, borrador, calculo, descargas, excel, lectores, provision
 from app.bots.xubio import parecido
 from app.lectores import ArchivoInvalido, Lectura, NoHaceFalta, _leer_sircreb, _leer_sirtac_pdf, fecha, leer, numero
 from app.main import app
@@ -740,12 +740,14 @@ def test_las_hojas_de_detalle_son_las_de_la_planilla():
     assert (per["O7"].value, per["R7"].value, per["U7"].value, per["W39"].value, per["X61"].value) == (1, 29, "A0   1234567890", 45, 30)
     # 45 está en los dos; 70 está solo en Xubio.
     assert [per[x].value for x in ("L7", "L8", "Y7", "Y51", "K39", "K41")] == [45, "No está en AGIP", 45, "No está en Xubio", 115, 70]
-    # Sircreb: lo retenido por jurisdicción, al lado de la imagen de SIFERE.
-    assert [sir[x].value for x in ("J6", "K6", "J7", "J8")] == ["Jurisdicción", "Monto retenido", "901 - CABA", "902 - Buenos Aires"]
-    assert (sir["K7"].value, sir["K8"].value) == (0, 200) and afip["J19"].value == 300 and afip["E8"].value == "493"
+    # Sircreb: los bloques de la planilla y, abajo, lo retenido por jurisdicción al lado de la imagen de SIFERE.
+    assert [sir[x].value for x in ("A5", "N5", "A6", "N6", "T6", "K12", "S12", "A15", "N15", "W18")] == \
+        ["XUBIO", "AGIP", "Jurisdicc", "cuit", "impRecaudPorJuris", "TOTAL 901", "TOTAL 901", "Jurisdicc", "ARBA", "TOTAL 902"]
+    assert [sir[x].value for x in ("O28", "P28", "O29", "O30")] == ["Jurisdicción", "Monto retenido", "901 - CABA", "902 - Buenos Aires"]
+    assert (sir["P29"].value, sir["P30"].value) == (0, 200) and afip["J19"].value == 300 and afip["E8"].value == "493"
     assert [hoja[x].value for x in ("K14", "K16", "L16", "E55")] == [45, 30, 200, 300]
     formulas = openpyxl.load_workbook(io.BytesIO(excel.generar(liq)))["Liq 102026"]
-    assert [formulas[x].value for x in ("K14", "K16", "L16", "J16")] == ["='Per IIBB'!W39", "='Per IIBB'!X61", "=Sircreb!K8", "='Ret IIBB'!F37"]
+    assert [formulas[x].value for x in ("K14", "K16", "L16", "J16")] == ["='Per IIBB'!W39", "='Per IIBB'!X61", "=Sircreb!P30", "='Ret IIBB'!F37"]
 
 
 def test_el_control_por_renglon():
@@ -777,7 +779,7 @@ def test_lo_bancario_tambien_se_compara_con_xubio():
     assert bsas["total_organismo"] == 30 and bsas["diferencia"] == -3 and [x["cuit"] for x in bsas["agentes"]] == [b]
     # En la hoja Sircreb va lo de SIFERE, no lo de ARBA sumado encima.
     hoja = valores(excel.generar(liq))["Sircreb"]
-    assert (hoja["K7"].value, hoja["K8"].value) == (5, 30)
+    assert (hoja["P29"].value, hoja["P30"].value) == (5, 30)
 
 
 def test_muchos_renglones_y_todas_las_recaudaciones_van_y_vuelven():
@@ -812,7 +814,12 @@ def test_muchos_renglones_y_todas_las_recaudaciones_van_y_vuelven():
         # Las recaudaciones vuelven como total por jurisdicción, que es lo que muestra la hoja Sircreb.
         por = lambda ms: {i: round(sum(m["importe"] for m in ms if m["impuesto"] == i), 2) for i in (901, 902, 921)}  # noqa: E731
         tomadas = [m for m in liq["movimientos"] if m["tipo"] == "recaudacion" and calculo.se_toma(m, calculo.presentes(liq["movimientos"]))]
-        assert por([m for m in vuelta.movimientos if m["tipo"] == "recaudacion"]) == por(tomadas)
+        organismo = lambda ms: [m for m in ms if m["tipo"] == "recaudacion" and m["origen"] == "organismo"]  # noqa: E731
+        vueltas = [m for m in vuelta.movimientos if calculo.se_toma(m, calculo.presentes(vuelta.movimientos))]
+        assert por(organismo(vueltas)) == por(organismo(tomadas))
+        # Lo de Xubio está en sus bloques de la hoja Sircreb y vuelve renglón por renglón.
+        de_xubio = lambda ms: sorted((m["impuesto"], m["importe"]) for m in ms if m["tipo"] == "recaudacion" and m["origen"] == "xubio")  # noqa: E731
+        assert de_xubio(vuelta.movimientos) == de_xubio(liq["movimientos"])
 
 
 def test_lo_cargado_antes_se_completa_con_su_archivo(tmp_path):
@@ -859,33 +866,83 @@ def test_la_hoja_sircreb_lleva_la_pantalla_de_sifere():
     liq["archivos"] = [a for a in liq["archivos"] if a["clase"] != "sircreb"] + [
         {"clase": "sircreb", "nombre": "SIRCREB - SrbInclMensual.pdf", "cantidad": 1, "cargado": "", "original": interno}]
     wb = openpyxl.load_workbook(io.BytesIO(excel.generar(liq)))
-    assert len(wb["Sircreb"]._images) == 2 and wb["Sircreb"]["J6"].value == "Jurisdicción"  # el logo y la pantalla
+    assert len(wb["Sircreb"]._images) == 2 and wb["Sircreb"]["O28"].value == "Jurisdicción"  # el logo y la pantalla
     vista = next(h for h in excel.vista(liq) if h["nombre"] == "Sircreb")
     assert any(c.get("img", "").startswith("data:image/png;base64,") for fila in vista["filas"] for c in fila)
     # Sin el PDF, la hoja lo dice y no se rompe.
     liq["archivos"] = [a for a in liq["archivos"] if a["clase"] != "sircreb"]
     sin = openpyxl.load_workbook(io.BytesIO(excel.generar(liq)))["Sircreb"]
-    assert len(sin._images) == 1 and sin["A6"].value.startswith("Falta el PDF de SIRCREB")
+    assert len(sin._images) == 1 and sin["B28"].value.startswith("Falta el PDF de SIRCREB")
+
+
+def _con_ventas():
+    """Un cliente cargado con las ventas del mes ya bajadas de Xubio (las de la liquidación de prueba)."""
+    liq = almacen.liquidacion(importar()["id"])
+    provision.anotar(liq["periodo"], liq["cliente_id"], ventas=liq["comprobantes"]["ventas"], archivo="ventas.xlsx", error="")
+    return liq
 
 
 def test_provision_de_iibb_del_mes():
     """Un bloque por cliente: base del mes, coeficiente, base por jurisdicción, alícuota y anticipo, como el Excel del estudio."""
-    liq = almacen.liquidacion(importar()["id"])
-    r = calculo.calcular(liq)
-    datos = api.get("/api/provision").json()
-    assert datos["periodo"] == liq["periodo"] and datos["meses"] == [liq["periodo"]]
+    liq = _con_ventas()
+    r = calculo.calcular({**liq, "jurisdicciones": [{**j, "ajuste_base": 0.0} for j in liq["jurisdicciones"]]})
+    ids = {"ids": liq["cliente_id"]}
+    datos = api.get("/api/provision", params={"periodo": liq["periodo"], **ids}).json()
     (c,) = datos["clientes"]
-    assert c["id"] == liq["id"] and abs(c["base"] - float(r["base"])) < 0.005
+    assert c["id"] == liq["cliente_id"] and c["listo"] and c["cantidad"] == len(liq["comprobantes"]["ventas"])
+    assert abs(c["base"] - float(r["base"])) < 0.005
     assert abs(c["anticipo"] - float(r["iibb"]["total"]["impuesto"] + r["iibb"]["total"]["adicional"])) < 0.005
-    wb = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/provision/{liq['periodo']}/excel").content))
+    wb = openpyxl.load_workbook(io.BytesIO(api.get(f"/api/provision/{liq['periodo']}/excel", params=ids).content))
     hoja = wb[liq["periodo"][5:] + liq["periodo"][:4]]
     assert hoja["A1"].value == liq["cliente"] and hoja["F2"].value == "Anticipo del Impuesto Determinado"
-    assert hoja["A3"].value == "901-CABA" and hoja["D3"].value == "=ROUND($B$3*C3,2)" and hoja["F3"].value == "=ROUND(D3*E3,2)"
-    # La hoja de la página da lo mismo que la liquidación.
+    assert hoja["A3"].value == "901-CABA" and hoja["D3"].value == "=+$B$3*C3" and hoja["F3"].value == "=+D3*E3"
+    assert hoja["B3"].number_format == '#,##0.00;[Red]\\-#,##0.00;"-"' and not hoja.sheet_view.showGridLines
     v = {x["ref"]: x["v"] for fila in datos["hoja"]["filas"] for x in fila if x.get("ref")}
     total = next(ref for ref, x in v.items() if x == "Total")
     assert abs(v[f"F{total[1:]}"] - c["anticipo"]) < 0.005
     assert api.get("/api/provision", params={"periodo": "2026-13"}).status_code == 400
+
+
+def test_la_provision_sale_de_los_clientes_cargados():
+    """Sin las ventas del mes el cliente aparece pero no va a la hoja; sin elegir a nadie, la hoja lo dice."""
+    liq = almacen.liquidacion(importar()["id"])
+    otro = "2025-03"
+    datos = api.get("/api/provision", params={"periodo": otro, "ids": liq["cliente_id"]}).json()
+    (c,) = datos["clientes"]
+    assert not c["listo"] and c["anticipo"] == 0 and datos["hoja"]["filas"][0][0]["v"].startswith("Elegí clientes")
+    provision.anotar(otro, liq["cliente_id"], error="Xubio no contestó")
+    assert provision.bloque(almacen.cliente(liq["cliente_id"]), otro)["error"] == "Xubio no contestó"
+    provision.anotar(otro, liq["cliente_id"], ventas=[], error="")
+    b = provision.bloque(almacen.cliente(liq["cliente_id"]), otro)
+    assert b["listo"] and b["anticipo"] == 0 and "no tiene ventas" in b["avisos"][0]
+    nadie = api.get("/api/provision", params={"periodo": liq["periodo"], "ids": ""}).json()
+    assert nadie["hoja"]["filas"][0][0]["v"].startswith("Elegí clientes")
+
+
+def test_el_bot_baja_las_ventas_y_quedan_guardadas(monkeypatch):
+    from app import provision_xubio
+    liq = almacen.liquidacion(importar()["id"])
+    periodo = "2025-04"
+    leida = lectores.Lectura(clases={"ventas"}, ventas=liq["comprobantes"]["ventas"])
+    monkeypatch.setattr(provision_xubio, "leer", lambda nombre, datos: leida)
+
+    def bajar_ventas(pedido, clientes, al_terminar):
+        assert [c["id"] for c in clientes] == [liq["cliente_id"]]
+        al_terminar(liq["cliente_id"], "Libro IVA Ventas.xlsx", b"x", "")
+
+    monkeypatch.setattr(provision_xubio.xubio_asiento, "bajar_ventas", bajar_ventas)
+    monkeypatch.setattr(provision_xubio.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: target(*args)})())
+    monkeypatch.setattr(provision_xubio.credenciales, "leer", lambda *a: ("usuario", "clave"))
+    r = api.post(f"/api/provision/{periodo}/xubio/bajar", json={"ids": [liq["cliente_id"]]})
+    assert r.status_code == 200
+    e = provision_xubio.estado()
+    assert not e["activa"] and e["tarea"] == "bajar" and e["clientes"][0]["estado"] == "ok"
+    assert provision.bajados(periodo)[liq["cliente_id"]]["ventas"] == liq["comprobantes"]["ventas"]
+    traido = api.get(f"/api/provision/{periodo}/ventas/{liq['cliente_id']}").json()
+    assert traido["archivo"] == "Libro IVA Ventas.xlsx" and len(traido["ventas"]) == len(liq["comprobantes"]["ventas"])
+    assert provision._original(periodo, liq["cliente_id"]).read_bytes() == b"x"
+    assert api.get(f"/api/provision/{periodo}/ventas/otro").status_code == 404
+    assert api.post(f"/api/provision/{periodo}/xubio/otra", json={"ids": [liq["cliente_id"]]}).status_code == 400
 
 
 def test_el_bot_de_xubio_no_carga_dos_veces_la_provision():
@@ -901,19 +958,44 @@ def test_el_bot_de_xubio_no_carga_dos_veces_la_provision():
     assert xubio_asiento.concepto("2026-10") == "Asiento de Provisión de IIBB 10-2026"
 
 
-def test_subir_la_provision_pide_un_cliente_del_mes(monkeypatch):
-    from app import provision_xubio
-    liq = almacen.liquidacion(importar()["id"])
-    arrancados = []
-    monkeypatch.setattr(provision_xubio.threading, "Thread", lambda target, args, daemon: type("T", (), {"start": lambda s: arrancados.append(args)})())
-    monkeypatch.setattr(provision_xubio.credenciales, "leer", lambda *a: None)
-    r = api.post(f"/api/provision/{liq['periodo']}/xubio/{liq['id']}")
-    assert r.status_code == 400 and "clave de Xubio" in r.json()["detail"] and not arrancados
-    monkeypatch.setattr(provision_xubio.credenciales, "leer", lambda *a: ("usuario", "clave"))
-    assert api.post(f"/api/provision/2026-01/xubio/{liq['id']}").status_code == 400
-    r = api.post(f"/api/provision/{liq['periodo']}/xubio/{liq['id']}")
-    assert r.status_code == 200 and r.json()["activa"] and len(arrancados) == 1
-    pedido, bloque = arrancados[0]
-    assert pedido.cliente == liq["cliente"] and pedido.periodo == liq["periodo"] and bloque["anticipo"] > 0
-    assert api.post(f"/api/provision/{liq['periodo']}/xubio/{liq['id']}").status_code == 400  # ya hay una en curso
-    provision_xubio._estado["activa"] = False
+def test_al_subir_no_carga_dos_veces_y_la_prueba_no_guarda(monkeypatch):
+    from contextlib import contextmanager
+
+    from app.bots import xubio_asiento
+    hechos = []
+
+    @contextmanager
+    def navegador(pedido):
+        yield type("Pagina", (), {"on": lambda *a: None, "screenshot": lambda *a, **k: b"foto"})()
+
+    monkeypatch.setattr(xubio_asiento, "navegador", navegador)
+    monkeypatch.setattr(xubio_asiento.xubio, "_entrar", lambda *a: None)
+    monkeypatch.setattr(xubio_asiento.xubio, "_elegir_empresa", lambda *a: None)
+    monkeypatch.setattr(xubio_asiento, "_llenar", lambda page, pedido, importe: hechos.append(("llenar", importe)))
+    monkeypatch.setattr(xubio_asiento, "_guardar", lambda page, pedido: hechos.append(("guardar",)) or "Asiento Manual N° 10")
+    pedido = type("P", (), {"seguir": lambda s: None, "cliente": "", "cuit": "", "ultimo_paso": ""})()
+    bloque = [{"id": "c1", "cliente": "Cliente", "cuit": "20111111112", "anticipo": 100.0}]
+    resultados = []
+    anotar = lambda *a: resultados.append(a[:4])
+
+    monkeypatch.setattr(xubio_asiento, "_ya_cargado", lambda *a: "Asiento Manual N° 7")
+    xubio_asiento.subir(pedido, bloque, True, anotar)
+    assert hechos == [] and resultados[-1][1] == "error" and "no se cargó otro" in resultados[-1][2]
+
+    monkeypatch.setattr(xubio_asiento, "_ya_cargado", lambda *a: None)
+    xubio_asiento.subir(pedido, bloque, False, anotar)
+    assert hechos == [("llenar", 100.0)] and resultados[-1][1] == "ok" and "no se guardó" in resultados[-1][2]
+
+    xubio_asiento.subir(pedido, bloque, True, anotar)
+    assert hechos[-1] == ("guardar",) and resultados[-1][3] == "Asiento Manual N° 10"
+
+
+def test_xubio_lee_la_empresa_del_estudio_y_avisa_acceso_denegado():
+    from app.bots import xubio
+    from app.bots.comun import FalloBot
+    assert xubio.nombre_activo("Estudio:\nESTUDIO EJEMPLO S.A.") == "ESTUDIO EJEMPLO S.A."
+    assert xubio.nombre_activo("EMPRESA DE PRUEBA S.R.L.") == "EMPRESA DE PRUEBA S.R.L."
+    pagina = type("P", (), {"url": "https://xubio.com/NXV/acceso-denegado", "wait_for_timeout": lambda *a: None})()
+    pedido = type("Q", (), {"seguir": lambda s: None, "cliente": "Estudio SA"})()
+    with pytest.raises(FalloBot, match="Acceso denegado"):
+        xubio._esperar_pantalla(pagina, pedido, type("L", (), {"count": lambda s: 0})(), "el Libro IVA Ventas")

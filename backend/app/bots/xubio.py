@@ -67,14 +67,21 @@ def _entrar(page: Page, pedido: Pedido) -> None:
     _cerrar_cartel(page)
 
 
+def nombre_activo(texto: str) -> str:
+    """El nombre de la empresa del encabezado. La del propio estudio viene con un rótulo arriba: «Estudio:\nNOMBRE»."""
+    lineas = [x.strip() for x in texto.splitlines() if x.strip()]
+    return re.sub(r"^\s*Estudio\s*:\s*", "", lineas[-1] if lineas else "", flags=re.I)
+
+
 def _elegir_empresa(page: Page, pedido: Pedido) -> None:
     """Se para en la empresa del cliente. Si no puede confirmarlo, frena: bajar los
     libros de otra empresa sería peor que no bajar nada."""
     def activa() -> str:
         try:
-            return page.locator("#resaltarCompania").first.inner_text(timeout=1000).strip()
+            texto = page.locator("#resaltarCompania").first.inner_text(timeout=1000).strip()
         except Exception:
             return ""
+        return nombre_activo(texto)
 
     if parecido(activa(), pedido.cliente) >= 0.95:
         return
@@ -105,11 +112,24 @@ def _menu(page: Page, href: str) -> None:
     page.mouse.move(0, 0)
 
 
+def _esperar_pantalla(page: Page, pedido: Pedido, pantalla, que: str) -> None:
+    """Espera que abra; si Xubio dice «Acceso denegado», frena enseguida con ese motivo."""
+    for _ in range(60):
+        pedido.seguir()
+        if "acceso-denegado" in page.url:
+            raise FalloBot(f"Xubio no deja ver {que} de «{pedido.cliente}»: dice «Acceso denegado», "
+                           "el usuario de Xubio no tiene permiso en esa empresa. Pedí el permiso en Xubio o cargá el archivo a mano.")
+        if pantalla.count():
+            return
+        page.wait_for_timeout(500)
+    raise FalloBot(f"Xubio no abrió {que} en 30 segundos.")
+
+
 def _libro(page: Page, pedido: Pedido, libro: str) -> None:
     pedido.paso(f"Abriendo el Libro IVA {libro}")
     _menu(page, f"/NXV/impuestos/libro-iva-{libro.lower()}")
     contenedor = f"#libro-iva-{libro.lower()} iframe"
-    page.wait_for_selector(contenedor, timeout=30000)
+    _esperar_pantalla(page, pedido, page.locator(contenedor).first, f"el Libro IVA {libro}")
     marco = page.frame_locator(contenedor)
     for campo, valor in (("fechaDesdeControl", pedido.desde), ("fechaHastaControl", pedido.hasta)):
         marco.locator(f"input[formcontrolname='{campo}']").fill(valor)

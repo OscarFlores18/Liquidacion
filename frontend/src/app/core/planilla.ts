@@ -1,4 +1,4 @@
-import { Component, booleanAttribute, computed, input, linkedSignal, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, afterNextRender, booleanAttribute, computed, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
 import { escribirNumero } from './formato';
 import { CeldaPapel, HojaPapel } from './modelos';
 
@@ -51,8 +51,23 @@ export class Planilla {
   protected readonly elegida = computed(() => (this.ref() ? this.hoja().filas.flat().find((c) => c.ref === this.ref()) : undefined));
   protected readonly ancho = computed(() => this.hoja().anchos.reduce((s, a) => s + a * 7.2, 0));
 
+  /** Que la hoja entre entera a lo ancho desde el principio, siguiendo el tamaño de la pantalla. */
+  readonly ajustar = input(false, { transform: booleanAttribute });
+
   /** Ancho disponible cuando se pide la hoja entera; 0 es el tamaño normal. */
   protected readonly lugar = signal(0);
+  private readonly marco = viewChild<ElementRef<HTMLElement>>('marco');
+
+  constructor() {
+    const destruir = inject(DestroyRef);
+    afterNextRender(() => {
+      const marco = this.marco()?.nativeElement;
+      if (!marco || !this.ajustar()) return;
+      const medir = new ResizeObserver(() => this.lugar.set(marco.clientWidth));
+      medir.observe(marco);
+      destruir.onDestroy(() => medir.disconnect());
+    });
+  }
   protected readonly escala = computed(() => (this.lugar() ? Math.min(1, (this.lugar() - 24) / this.ancho()) : 1));
 
   protected mostrar(c: CeldaPapel): string {
@@ -62,7 +77,15 @@ export class Planilla {
     if (typeof v === 'string') return c.f === 'fecha' ? v.split('-').reverse().join('/') : v;
     switch (c.f) {
       case 'importe':
+      case 'pbase':
+      case 'pcont':
         return v === 0 ? '-' : escribirNumero(v);
+      case 'pcoef':
+        return v === 0 ? '-' : v.toLocaleString('es-AR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      case 'palic':
+        return v === 0 ? '-' : v.toLocaleString('es-AR', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+      case 'pcant':
+        return v === 0 ? '-' : Math.round(v).toLocaleString('es-AR');
       case 'coef':
         return v.toLocaleString('es-AR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
       case 'pesos':

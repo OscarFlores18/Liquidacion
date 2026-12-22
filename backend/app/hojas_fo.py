@@ -353,57 +353,116 @@ def captura_sircreb(liq: dict) -> tuple[bytes, int, int] | None:
             except Exception:  # noqa: BLE001 - un PDF que no se puede dibujar: la hoja sale sin la imagen
                 imagen = None
             if imagen:
-                caja = ImageOps.invert(imagen.convert("L")).point(lambda x: 255 if x > 24 else 0).getbbox()
-                if caja:
-                    imagen = imagen.crop((max(caja[0] - 20, 0), max(caja[1] - 20, 0), min(caja[2] + 20, imagen.width), min(caja[3] + 20, imagen.height)))
+                imagen = _recortar(imagen)
                 salida = io.BytesIO()
                 imagen.save(salida, "PNG", optimize=True)
-                ancho = 620
+                ancho = 742  # el ancho con que está pegada en la planilla del estudio
                 _capturas[clave] = (salida.getvalue(), ancho, round(imagen.height * ancho / imagen.width))
     return _capturas[clave]
 
 
+def _recortar(imagen):
+    """Solo lo necesario: desde el logo hasta lo último escrito antes del pie de página (usuario, fecha y página)."""
+    from PIL import ImageOps
+
+    tinta = ImageOps.invert(imagen.convert("L")).point(lambda x: 255 if x > 24 else 0)
+    ancho, alto = tinta.size
+    con_tinta = [tinta.crop((0, y, ancho, y + 1)).getbbox() is not None for y in range(alto)]
+    arriba = next((y for y, si in enumerate(con_tinta) if si), 0)
+    abajo, blanco = arriba, 0
+    for y in range(arriba, alto):
+        if con_tinta[y]:
+            abajo, blanco = y, 0
+        else:
+            blanco += 1
+            if blanco > 150:  # un hueco así de grande separa el pie del contenido
+                break
+    caja = tinta.crop((0, arriba, ancho, abajo + 1)).getbbox() or (0, 0, ancho, abajo - arriba)
+    margen = 14
+    return imagen.crop((max(caja[0] - margen, 0), max(arriba - margen, 0), min(caja[2] + margen, ancho), min(abajo + margen, alto)))
+
+
+AGIP_BANCO = ["cuit", "razonSocial", "fechaPresentacion", "importeCR", "importeRecaudado", "coeficienteJurisdiccion", "impRecaudPorJuris",
+              "tipoCuenta", "CBU"]
+
+
 def recaudaciones(liq: dict, refs: dict) -> Hoja:
-    """A la izquierda, la pantalla de SIFERE «Retenciones y coeficientes» (el PDF de SIRCREB); a la derecha, lo retenido por jurisdicción."""
+    """Como la hoja «Sircreb» del estudio: arriba Xubio y la descarga de AGIP (CABA), abajo Xubio y lo que
+    informa ARBA (Buenos Aires). Debajo, la pantalla de SIFERE «Retenciones y coeficientes» y, a su
+    derecha, lo retenido por jurisdicción, que es lo que va a la liquidación."""
     movs = liq["movimientos"]
-    h = Hoja("Sircreb", [11] * 8 + [3, 30, 20, 20], letra=10)
-    _encabezado(h, "C", "K", "L")
+    nombres = {m["cuit"]: m["nombre"] for m in movs if m["nombre"] and m["cuit"]}
+    h = Hoja("Sircreb", [16.14, 10.43, 6.43, 8.43, 11.57, 14.14, 20.14, 11.14, 4.86, 5.43, 13.14, 7, 10, 5.86, 38.14, 15.57, 10.14, 16,
+                         18.57, 16.43, 9.43, 17.14, 10.14, 8.43, 10], letra=10)
+    _encabezado(h, "C", "U", "V")
+
+    def de_xubio(cab: int, fin: int, codigo: int) -> None:
+        x = _de(movs, "xubio", "recaudacion", codigo)
+        h.poner(f"A{cab}", "Jurisdicc", "lcab")
+        _tabla(h, "B", cab, XUBIO, x, "")
+        for r in range(cab + 1, cab + 1 + len(x)):
+            h.poner(f"A{r}", codigo, formato="cant")
+        if not x:
+            h.poner(f"A{cab + 1}", "Sin Recaudaciones")
+        h.poner(f"K{fin + 1}", f"TOTAL {codigo}", "lamarillo")
+        _total(h, f"L{fin + 1}", cab + 1, fin)
+
+    # --- Arriba: CABA en Xubio y la descarga de AGIP (renglón por banco)
+    agip = [m for m in _de(movs, "organismo", "recaudacion", 901, ("sircreb",)) if m["cuit"]]
+    fin = max(11, 6 + len(_de(movs, "xubio", "recaudacion", 901)), 6 + len(agip))
+    h.poner("A5", "XUBIO", "lnegrita")
+    h.poner("B5", "RECAUDACIONES BANCARIAS", "lnegrita")
+    de_xubio(6, fin, 901)
+    h.poner("N5", "AGIP", "lnegrita")
+    h.poner("O5", "RECAUDACIONES BANCARIAS DESCARGA", "lnegrita")
+    _tabla(h, "N", 6, AGIP_BANCO, agip, "Sin Recaudaciones")
+    h.poner(f"S{fin + 1}", "TOTAL 901", "lamarillo")
+    _total(h, f"T{fin + 1}", 7, fin)
+
+    # --- Abajo: Buenos Aires en Xubio y lo que informa ARBA, pegado sin títulos
+    arba = _de(movs, "organismo", "recaudacion", 902, ("arba_banc",))
+    cab = fin + 4
+    fin = max(cab + 2, cab + len(arba), cab + len(_de(movs, "xubio", "recaudacion", 902)))
+    de_xubio(cab, fin, 902)
+    h.poner(f"N{cab}", "ARBA", "lnegrita")
+    h.poner(f"O{cab}", "RECAUDACIONES BANCARIAS DESCARGA", "lnegrita")
+    _pegado_de_arba(h, "N", cab + 1, arba, nombres, "Sin Recaudaciones")
+    t = fin + 1
+    h.poner(f"W{t}", "TOTAL 902", "lamarillo")
+    _total(h, f"X{t}", cab + 1, fin)
+    refs["arba_banc", 902] = f"Sircreb!X{t}"
+
+    # --- La pantalla de SIFERE y, a la derecha, lo retenido por jurisdicción
     clases = presentes(movs)
-    tomados = [m for m in movs if m["tipo"] == "recaudacion" and se_toma(m, clases)]
+    tomados = [m for m in movs if m["tipo"] == "recaudacion" and m["origen"] == "organismo" and se_toma(m, clases)]
     banco = [m for m in tomados if m["clase"] in ("sircreb", "arba_banc")]
     tarjeta = [m for m in tomados if m["clase"] not in ("sircreb", "arba_banc")]
     codigos = sorted({int(j["codigo"]) for j in liq["jurisdicciones"]} | {m["impuesto"] for m in tomados if isinstance(m["impuesto"], int)})
-
+    f = t + 10
     imagen = captura_sircreb(liq)
-    h.poner("A5", "SIFERE - RETENCIONES Y COEFICIENTES (SIRCREB)", "lnegrita", hasta="H5")
     if imagen:
         datos, ancho, alto = imagen
-        filas = -(-alto // 20)
-        h.poner("A6", None, hasta=f"H{5 + filas}")
-        h.imagenes["A6"] = (datos, ancho, alto)
+        h.poner(f"B{f}", None, hasta=f"K{f + -(-alto // 17) - 1}")
+        h.imagenes[f"B{f}"] = (datos, ancho, alto)
+        h.corrimientos[f"B{f}"] = (15, 0)
     else:
-        h.poner("A6", "Falta el PDF de SIRCREB: el bot de ARCA lo baja de SIFERE (Deducciones, SIRCREB, Retenciones y coeficientes).", hasta="H8")
-
-    mes = f"{liq['periodo'][5:]}/{liq['periodo'][:4]}"
-    h.poner("J5", f"RECAUDACIONES BANCARIAS - MES {mes}", "lnegrita", hasta="L5")
+        h.poner(f"B{f}", "Falta el PDF de SIRCREB: el bot de ARCA lo baja de SIFERE (Deducciones, SIRCREB, Retenciones y coeficientes).")
     titulos = ["Jurisdicción", "Monto retenido"] + (["Tarjetas (SIRTAC)"] if tarjeta else [])
     for i, titulo in enumerate(titulos):
-        h.poner(f"{_sig('J', i)}6", titulo, "lcab")
-    for r, codigo in enumerate(codigos, start=7):
-        h.poner(f"J{r}", f"{codigo} - {JURISDICCIONES.get(codigo, '')}")
-        h.poner(f"K{r}", round(sum(m["importe"] for m in banco if m["impuesto"] == codigo), 2), formato="dos")
-        celdas = [f"Sircreb!K{r}"]
+        h.poner(f"{_sig('O', i)}{f}", titulo, "lcab")
+    for r, codigo in enumerate(codigos, start=f + 1):
+        h.poner(f"O{r}", f"{codigo} - {JURISDICCIONES.get(codigo, '')}")
+        h.poner(f"P{r}", round(sum(m["importe"] for m in banco if m["impuesto"] == codigo), 2), formato="dos")
+        celdas = [f"Sircreb!P{r}"]
         if tarjeta:
-            h.poner(f"L{r}", round(sum(m["importe"] for m in tarjeta if m["impuesto"] == codigo), 2), formato="dos")
-            celdas.append(f"Sircreb!L{r}")
+            h.poner(f"Q{r}", round(sum(m["importe"] for m in tarjeta if m["impuesto"] == codigo), 2), formato="dos")
+            celdas.append(f"Sircreb!Q{r}")
         refs["recaudacion", codigo] = "+".join(celdas)
-    t = 7 + len(codigos)
-    h.poner(f"J{t}", "Total", "lamarillo")
-    for col in "KL"[: len(titulos) - 1]:
-        _total(h, f"{col}{t}", 7, t - 1)
-    h.marcos.append(f"J6:{_sig('J', len(titulos) - 1)}{t}")
-    origen = "el PDF de SIRCREB" if any(m["clase"] == "sircreb" for m in banco) else "lo que informa ARBA (no hay PDF de SIRCREB)" if banco else "no hubo recaudaciones"
-    h.poner(f"J{t + 2}", f"Sale de {origen}.", hasta=f"L{t + 2}")
+    total = f + 1 + len(codigos)
+    h.poner(f"O{total}", "Total", "lamarillo")
+    for col in "PQ"[: len(titulos) - 1]:
+        _total(h, f"{col}{total}", f + 1, total - 1)
+    h.marcos.append(f"O{f}:{_sig('O', len(titulos) - 1)}{total}")
     return h
 
 

@@ -194,7 +194,7 @@ export interface CeldaPapel {
   ref?: string;
   v?: string | number | null;
   e?: string;
-  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral' | 'pesos' | 'alic';
+  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral' | 'pesos' | 'alic' | 'pbase' | 'pcoef' | 'palic' | 'pcant' | 'pcont';
   /** Lados que llevan borde por estar en el marco de un recuadro: l, r, t, b. */
   b?: string;
   c?: number;
@@ -235,25 +235,33 @@ export interface Comparacion {
   prueba?: { cliente: string; cuit: string; periodo: string; ventas: number; compras: number; movimientos: number; archivo_ok: boolean };
 }
 /** El asiento de provisión de IIBB de un mes. */
+export interface ProvisionCliente {
+  id: string; cliente: string; cuit: string;
+  /** Si ya están las ventas del mes bajadas de Xubio. */
+  listo: boolean; bajado: string; error: string; cantidad: number; base: number; anticipo: number; avisos: string[];
+  filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
+}
+
+export interface TraidoXubio {
+  archivo: string; cuando: string;
+  ventas: { fecha: string; tipo: string; numero: string; nombre: string; cuit: string; neto: number; iva: number; otros: number; total: number }[];
+  totales: { neto: number; iva: number; otros: number; total: number };
+  /** El archivo tal como lo bajó el bot, hoja por hoja. */
+  hojas: { nombre: string; filas: string[][]; faltan: number }[];
+}
+
 export interface Provision {
   periodo: string;
-  meses: string[];
-  clientes: {
-    id: string; cliente: string; cuit: string; base: number; anticipo: number; estado: 'ok' | 'aviso' | 'error';
-    filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
-  }[];
+  clientes: ProvisionCliente[];
   hoja: HojaPapel;
 }
 
-export interface SubidaProvision {
+export interface PruebaXubio {
   activa: boolean;
-  liquidacion: string | null;
+  tarea: '' | 'bajar' | 'probar' | 'subir';
   periodo: string | null;
-  estado: '' | 'procesando' | 'ok' | 'error' | 'cancelado';
-  detalle: string;
+  clientes: { id: string; cliente: string; importe: number; estado: 'pendiente' | 'procesando' | 'ok' | 'error'; detalle: string; ya: string | null; foto: boolean }[];
   registro: { hora: string; texto: string }[];
-  captura: boolean;
-  subidos: Record<string, { periodo: string; importe: number; detalle: string; cuando: string }>;
 }
 
 export interface HojaPapel {

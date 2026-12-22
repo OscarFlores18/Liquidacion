@@ -31,7 +31,10 @@ CONTABLE = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-'
 FORMATOS = {"importe": CONTABLE, "dos": "#,##0.00", "coef": "0.0000", "pct": "0.00%", "cant": "0", "fecha": "dd/mm/yyyy",
             "mes": "mmm-yy", "gral": "General",
             # Los del Excel de la provisión de IIBB.
-            "pesos": '_-"$"\\ * #,##0.00_-;\\-"$"\\ * #,##0.00_-;_-"$"\\ * "-"??_-;_-@', "alic": "0.000"}
+            "pesos": '_-"$"\\ * #,##0.00_-;\\-"$"\\ * #,##0.00_-;_-"$"\\ * "-"??_-;_-@', "alic": "0.000",
+            "pbase": '#,##0.00;[Red]\\-#,##0.00;"-"', "pcoef": '_-* #,##0.0000_-;\\-* #,##0.0000_-;_-* "-"??_-;_-@',
+            "palic": '_-* #,##0.000_-;\\-* #,##0.000_-;_-* "-"??_-;_-@', "pcant": '_-* #,##0_-;\\-* #,##0_-;_-* "-"??_-;_-@',
+            "pcont": '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@'}
 
 _FINO, _MEDIO = Side(style="thin"), Side(style="medium")
 _CAJA = Border(left=_FINO, right=_FINO, top=_FINO, bottom=_FINO)
@@ -94,6 +97,10 @@ class Hoja:
         self.celdas: dict[tuple[int, int], Celda] = {}
         # Celda donde empieza -> (PNG, ancho y alto en pantalla). Va encima de una celda unida del mismo tamaño.
         self.imagenes: dict[str, tuple[bytes, int, int]] = {}
+        # Corrimiento de cada imagen dentro de su celda, en píxeles (como queda pegada en la planilla).
+        self.corrimientos: dict[str, tuple[int, int]] = {}
+        self.grilla = True  # las líneas de la cuadrícula de Excel
+        self.altos: dict[int, float] = {}  # alto de algunas filas, en puntos
 
     def poner(self, ref: str, valor=None, estilo: str = "", formato: str = "", hasta: str = "", texto: bool = False) -> None:
         fila, col = _pos(ref)
@@ -590,7 +597,9 @@ def _tramos(filas: list[int]) -> list[tuple[int, int]]:
 def escribir(wb: Workbook, h: Hoja, logo: bool = True):
     """Pasa una hoja a un Excel, con fórmulas, formatos y logo."""
     hoja = wb.create_sheet(h.nombre)
-    hoja.sheet_view.showGridLines = True
+    hoja.sheet_view.showGridLines = h.grilla
+    for f, alto in h.altos.items():
+        hoja.row_dimensions[f].height = alto
     for (f, c), x in h.celdas.items():
         celda = hoja.cell(f, c, x.valor)
         if x.texto:
@@ -630,7 +639,17 @@ def escribir(wb: Workbook, h: Hoja, logo: bool = True):
     for ref, (png, ancho, alto) in h.imagenes.items():
         imagen = Image(io.BytesIO(png))
         imagen.width, imagen.height = ancho, alto
-        hoja.add_image(imagen, ref)
+        dx, dy = h.corrimientos.get(ref, (0, 0))
+        if dx or dy:
+            from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+            from openpyxl.drawing.xdr import XDRPositiveSize2D
+            from openpyxl.utils.units import pixels_to_EMU
+            fila, col = _pos(ref)
+            imagen.anchor = OneCellAnchor(_from=AnchorMarker(col=col - 1, row=fila - 1, colOff=pixels_to_EMU(dx), rowOff=pixels_to_EMU(dy)),
+                                          ext=XDRPositiveSize2D(pixels_to_EMU(ancho), pixels_to_EMU(alto)))
+            hoja.add_image(imagen)
+        else:
+            hoja.add_image(imagen, ref)
     if logo and LOGO.exists():
         logo = Image(str(LOGO))
         logo.height, logo.width = 56, round(56 * logo.width / logo.height)

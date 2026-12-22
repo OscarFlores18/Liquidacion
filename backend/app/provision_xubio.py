@@ -1,7 +1,10 @@
-"""Sube a Xubio el asiento de provisión de IIBB de un cliente, en segundo plano y de a uno por vez.
+"""Los bots de Xubio de la provisión de IIBB, en segundo plano y de a una tarea por vez:
 
-Lo que quedó cargado se anota en datos/provision_xubio.json para mostrarlo en la página. El bot,
-además, se fija en Xubio que el asiento del mes no esté antes de cargarlo.
+- «bajar»: el Libro IVA Ventas del mes de cada cliente elegido (solo consulta);
+- «probar»: llena el asiento de cada uno y no lo guarda;
+- «subir»: llena el asiento y lo guarda. Si el del mes ya está en Xubio, no carga otro.
+
+Las fotos de cómo quedó cada asiento quedan solo en memoria: muestran datos del cliente.
 """
 
 from __future__ import annotations
@@ -12,27 +15,23 @@ from datetime import datetime
 from . import almacen, credenciales, provision
 from .bots import xubio_asiento
 from .bots.comun import Cancelado, Pedido, explicar
+from .lectores import ArchivoInvalido, leer
 
-ARCHIVO = "provision_xubio.json"
+TAREAS = {"bajar": "Bajando ventas de Xubio", "probar": "Probando el asiento en Xubio", "subir": "Subiendo el asiento a Xubio"}
 
 _candado = threading.Lock()
 _cancelar = threading.Event()
-_captura: dict[str, bytes] = {}  # Solo en memoria: la pantalla muestra datos del cliente.
-_estado: dict = {"activa": False, "liquidacion": None, "periodo": None, "estado": "", "detalle": "", "registro": [], "captura": False}
+_fotos: dict[str, bytes] = {}
+_estado: dict = {"activa": False, "tarea": "", "periodo": None, "clientes": [], "registro": []}
 
 
 def estado() -> dict:
     with _candado:
-        return {**_estado, "registro": list(_estado["registro"][-100:]), "subidos": subidos()}
+        return {**_estado, "clientes": [dict(c) for c in _estado["clientes"]], "registro": list(_estado["registro"][-100:])}
 
 
-def subidos() -> dict:
-    """Por liquidación: qué asiento quedó cargado y cuándo."""
-    return almacen._leer(almacen.DATOS / ARCHIVO, {})
-
-
-def captura() -> bytes | None:
-    return _captura.get("ultima")
+def foto(id_: str) -> bytes | None:
+    return _fotos.get(id_)
 
 
 def cancelar() -> None:
@@ -44,42 +43,85 @@ def _anotar(texto: str) -> None:
         _estado["registro"].append({"hora": datetime.now().strftime("%H:%M:%S"), "texto": texto})
 
 
-def iniciar(periodo: str, liquidacion_id: str) -> None:
-    bloque = next((c for c in provision.del_mes(periodo) if c["id"] == liquidacion_id), None)
-    if not bloque:
-        raise ValueError("Esa liquidación no es de este mes.")
-    if bloque["anticipo"] <= 0:
-        raise ValueError("El anticipo del mes es 0: no hay provisión para subir.")
+def _marcar(id_: str, **datos) -> None:
+    with _candado:
+        for c in _estado["clientes"]:
+            if c["id"] == id_:
+                c.update(datos)
+
+
+def iniciar(tarea: str, periodo: str, ids: list[str]) -> None:
+    if tarea not in TAREAS:
+        raise ValueError("No se sabe qué hacer.")
+    if tarea == "bajar":
+        lista = [{"id": c["id"], "nombre": c["nombre"], "cuit": c["cuit"]} for c in almacen.clientes() if c["id"] in ids]
+        filas = [{"id": c["id"], "cliente": c["nombre"], "importe": 0.0} for c in lista]
+    else:
+        lista = [b for b in provision.elegidos(periodo, ids) if b["anticipo"] > 0]
+        filas = [{"id": b["id"], "cliente": b["cliente"], "importe": b["anticipo"]} for b in lista]
+    if not lista:
+        raise ValueError("Elegí al menos un cliente." if tarea == "bajar" else "Elegí al menos un cliente con las ventas bajadas y anticipo en el mes.")
     cuenta = credenciales.leer(credenciales.XUBIO)
     if not cuenta:
         raise ValueError("Falta cargar la clave de Xubio en Clientes.")
     with _candado:
         if _estado["activa"]:
-            raise ValueError("Ya se está subiendo un asiento: esperá a que termine.")
+            raise ValueError("Ya hay un bot de Xubio trabajando en la provisión: esperá a que termine.")
         _cancelar.clear()
-        _captura.clear()
-        _estado.update(activa=True, liquidacion=liquidacion_id, periodo=periodo, estado="procesando", detalle="", registro=[], captura=False)
-    pedido = Pedido(cliente=bloque["cliente"], cuit=bloque["cuit"], periodo=periodo, usuario=cuenta[0], clave=cuenta[1],
-                    avisar=lambda t: _anotar(t), cancelar=_cancelar)
-    threading.Thread(target=_correr, args=(pedido, bloque), daemon=True).start()
+        _fotos.clear()
+        _estado.update(activa=True, tarea=tarea, periodo=periodo, registro=[], clientes=[
+            {**f, "estado": "pendiente", "detalle": "", "ya": None, "foto": False} for f in filas])
+    primero = filas[0]
+    pedido = Pedido(cliente=primero["cliente"], cuit="", periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar)
+    threading.Thread(target=_correr, args=(tarea, pedido, lista), daemon=True).start()
 
 
-def _correr(pedido: Pedido, bloque: dict) -> None:
-    situacion, detalle = "error", ""
+def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
+    def asiento(id_: str, situacion: str, detalle: str, ya: str | None, imagen: bytes | None) -> None:
+        if imagen:
+            _fotos[id_] = imagen
+        _marcar(id_, estado=situacion, detalle=detalle, ya=ya, foto=bool(imagen))
+
+    def ventas(id_: str, nombre: str, datos: bytes | None, error: str) -> None:
+        if error:
+            provision.anotar(pedido.periodo, id_, error=error)
+            return _marcar(id_, estado="error", detalle=error)
+        try:
+            lectura = leer(nombre, datos) if datos else None
+            if lectura is not None and "ventas" not in lectura.clases:
+                raise ArchivoInvalido("Xubio no devolvió el Libro IVA Ventas.")
+        except ArchivoInvalido as e:
+            provision.anotar(pedido.periodo, id_, error=str(e))
+            return _marcar(id_, estado="error", detalle=str(e))
+        comprobantes = lectura.ventas if lectura else []
+        if datos:
+            provision.guardar_original(pedido.periodo, id_, datos)
+        provision.anotar(pedido.periodo, id_, ventas=comprobantes, archivo=nombre, error="")
+        _marcar(id_, estado="ok", detalle=f"{len(comprobantes)} comprobantes de venta." if comprobantes else "No hubo ventas en el mes.")
+
+    nombres = {(x.get("cliente") or x.get("nombre")): x["id"] for x in lista}
+    original = pedido.paso
+
+    def paso(texto: str) -> None:
+        for nombre, id_ in nombres.items():
+            if texto.startswith(nombre) or texto.endswith(nombre):
+                _marcar(id_, estado="procesando")
+        original(texto)
+
+    pedido.paso = paso
+    motivo = ""
     try:
-        detalle = xubio_asiento.cargar(pedido, bloque["anticipo"], guardar=True)
-        situacion = "ok"
-        with almacen.candado:
-            lista = subidos()
-            lista[bloque["id"]] = {"periodo": pedido.periodo, "importe": bloque["anticipo"], "detalle": detalle,
-                                   "cuando": datetime.now().isoformat(timespec="seconds")}
-            almacen._escribir(almacen.DATOS / ARCHIVO, lista)
+        if tarea == "bajar":
+            xubio_asiento.bajar_ventas(pedido, lista, ventas)
+        else:
+            xubio_asiento.subir(pedido, lista, tarea == "subir", asiento)
     except Cancelado:
-        situacion, detalle = "cancelado", "Se canceló antes de guardar."
-    except Exception as e:
-        detalle = explicar(e, pedido.ultimo_paso)
+        motivo = "Se canceló."
+    except Exception as e:  # noqa: BLE001 - el motivo va a los clientes que no llegaron
+        motivo = explicar(e, pedido.ultimo_paso)
     finally:
-        if pedido.captura:
-            _captura["ultima"] = pedido.captura
         with _candado:
-            _estado.update(activa=False, estado=situacion, detalle=detalle, captura=bool(pedido.captura))
+            for c in _estado["clientes"]:
+                if c["estado"] in ("pendiente", "procesando"):
+                    c.update(estado="error", detalle=motivo or "No se llegó a hacer.")
+            _estado["activa"] = False

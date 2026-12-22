@@ -274,41 +274,70 @@ _PERIODO = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 def _periodo(periodo: str | None) -> str:
     if periodo is None:
-        return (provision.meses() or [date.today().strftime("%Y-%m")])[0]
+        # El mes anterior: la provisión se hace cuando terminó el mes.
+        hoy = date.today()
+        return f"{hoy.year - (hoy.month == 1)}-{12 if hoy.month == 1 else hoy.month - 1:02d}"
     if not _PERIODO.match(periodo):
         raise HTTPException(400, "El mes tiene que ser AAAA-MM.")
     return periodo
 
 
+def _ids(ids: str | None) -> list[str] | None:
+    """Los clientes elegidos (ids separados por coma); sin el parámetro, todos."""
+    return None if ids is None else [x for x in ids.split(",") if x]
+
+
 @app.get("/api/provision")
-def ver_provision(periodo: str | None = None):
-    """La hoja del asiento de provisión de IIBB del mes: un bloque por cliente con liquidación."""
-    return _json(provision.vista(_periodo(periodo)))
+def ver_provision(periodo: str | None = None, ids: str | None = None):
+    """La hoja del asiento de provisión de IIBB del mes: un bloque por cliente elegido."""
+    return _json(provision.vista(_periodo(periodo), _ids(ids)))
 
 
 @app.get("/api/provision/{periodo}/excel")
-def bajar_provision(periodo: str):
-    return Response(provision.excel(_periodo(periodo)),
+def bajar_provision(periodo: str, ids: str | None = None):
+    return Response(provision.excel(_periodo(periodo), _ids(ids)),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
-@app.post("/api/provision/{periodo}/xubio/{id_}")
-def subir_provision(periodo: str, id_: str):
-    """Carga en Xubio el asiento de provisión de ese cliente. Solo desde el botón, después de confirmar."""
-    provision_xubio.iniciar(_periodo(periodo), id_)
+@app.get("/api/provision/{periodo}/ventas/{cliente_id}")
+def ver_ventas_de_provision(periodo: str, cliente_id: str):
+    """Lo que trajo el bot de Xubio para ese cliente, para la vista previa."""
+    try:
+        return _json(provision.traido(_periodo(periodo), cliente_id))
+    except KeyError as e:
+        raise HTTPException(404, e.args[0]) from e
+
+
+class Elegidos(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/provision/{periodo}/xubio/{tarea}")
+def provision_en_xubio(periodo: str, tarea: str, datos: Elegidos):
+    """Bajar las ventas de Xubio, probar el asiento sin guardarlo o subirlo. Solo desde los botones."""
+    try:
+        provision_xubio.iniciar(tarea, _periodo(periodo), datos.ids)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     return provision_xubio.estado()
 
 
 @app.get("/api/provision-xubio")
-def ver_subida_provision():
+def ver_prueba_provision():
     return provision_xubio.estado()
 
 
-@app.get("/api/provision-xubio/captura")
-def ver_captura_provision():
-    imagen = provision_xubio.captura()
+@app.post("/api/provision-xubio/cancelar")
+def cancelar_prueba_provision():
+    provision_xubio.cancelar()
+    return provision_xubio.estado()
+
+
+@app.get("/api/provision-xubio/foto/{id_}")
+def ver_foto_provision(id_: str):
+    imagen = provision_xubio.foto(id_)
     if not imagen:
-        raise HTTPException(404, "No quedó una captura.")
+        raise HTTPException(404, "No quedó una foto.")
     return Response(imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 

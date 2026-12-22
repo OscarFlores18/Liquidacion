@@ -1,15 +1,18 @@
 """Asiento de provisión de IIBB: una hoja por mes con un bloque por cliente, como el Excel del estudio.
 
-Cada bloque reparte la base imponible del mes entre las jurisdicciones con el coeficiente de
-Convenio Multilateral y calcula el anticipo con la alícuota. Los datos salen de la liquidación de
-cada cliente: base, coeficientes, alícuotas y ajustes de base.
+Se eligen clientes de los cargados en Clientes. De Xubio se baja el Libro IVA Ventas del mes de cada
+uno (la base imponible, con la misma cuenta que la liquidación) y se reparte entre las jurisdicciones
+con el coeficiente y la alícuota de la ficha del cliente. Lo bajado se guarda en
+datos/provision/AAAA-MM.json para no tener que bajarlo de nuevo.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from openpyxl import Workbook
 
-from . import almacen, calculo
+from . import almacen, calculo, vistas
 from .borrador import Hoja, escribir, guardar, pintar
 from .calculo import JURISDICCIONES
 
@@ -20,30 +23,85 @@ def _rotulo(codigo: int) -> str:
     return f"{codigo}-{_NOMBRES.get(codigo, JURISDICCIONES.get(codigo, '').upper())}"
 
 
-def del_mes(periodo: str) -> list[dict]:
-    """Las liquidaciones de ese mes, con lo que necesita el bloque de cada cliente."""
-    salida = []
-    for resumen in almacen.liquidaciones():
-        if resumen["periodo"] != periodo:
-            continue
-        liq = almacen.liquidacion(resumen["id"])
-        r = calculo.calcular(liq)
-        filas = [{"codigo": f["codigo"], "coeficiente": float(f["coeficiente"]), "alicuota": float(f["alicuota"]),
-                  "ajuste_base": float(f["ajuste_base"]), "base": float(f["neto"]), "anticipo": float(f["impuesto"] + f["adicional"])}
-                 for f in r["iibb"]["filas"]]
-        salida.append({"id": liq["id"], "cliente": liq["cliente"], "cuit": liq["cuit"], "base": float(r["base"]),
-                       "anticipo": round(sum(f["anticipo"] for f in filas), 2), "filas": filas, "estado": resumen["estado"]})
-    return sorted(salida, key=lambda x: x["cliente"].lower())
+def _archivo(periodo: str):
+    return almacen.DATOS / "provision" / f"{periodo}.json"
 
 
-def meses() -> list[str]:
-    """Los meses que tienen al menos una liquidación, del más nuevo al más viejo."""
-    return sorted({r["periodo"] for r in almacen.liquidaciones()}, reverse=True)
+def bajados(periodo: str) -> dict:
+    """Por cliente: las ventas del mes que se bajaron de Xubio, o el error de la última vez."""
+    return almacen._leer(_archivo(periodo), {})
+
+
+def anotar(periodo: str, cliente_id: str, **datos) -> None:
+    with almacen.candado:
+        todos = bajados(periodo)
+        todos[cliente_id] = {**todos.get(cliente_id, {}), **datos, "cuando": datetime.now().isoformat(timespec="seconds")}
+        almacen._escribir(_archivo(periodo), todos)
+
+
+def bloque(cliente: dict, periodo: str) -> dict:
+    """El bloque de un cliente: lo que hay de él en el mes y, si están las ventas, la provisión."""
+    dato = bajados(periodo).get(cliente["id"], {})
+    salida = {"id": cliente["id"], "cliente": cliente["nombre"], "cuit": cliente["cuit"], "listo": False,
+              "bajado": dato.get("cuando", "") if "ventas" in dato else "", "error": dato.get("error", ""),
+              "cantidad": 0, "base": 0.0, "anticipo": 0.0, "filas": [], "avisos": []}
+    if "ventas" not in dato:
+        return salida
+    liq = almacen.nueva(f"provision_{cliente['id']}_{periodo}", cliente, periodo)
+    liq["comprobantes"]["ventas"] = dato["ventas"]
+    r = calculo.calcular(liq)
+    filas = [{"codigo": f["codigo"], "coeficiente": float(f["coeficiente"]), "alicuota": float(f["alicuota"]),
+              "ajuste_base": float(f["ajuste_base"]), "base": float(f["neto"]), "anticipo": float(f["impuesto"] + f["adicional"])}
+             for f in r["iibb"]["filas"]]
+    avisos = []
+    suma = round(sum(f["coeficiente"] for f in filas), 6)
+    if not filas:
+        avisos.append("El cliente no tiene jurisdicciones: cargalas en Clientes.")
+    elif abs(suma - 1) > 0.00005:
+        avisos.append(f"Los coeficientes del cliente suman {suma:g} y tienen que sumar 1: corregilos en Clientes.")
+    if not dato["ventas"]:
+        avisos.append("Xubio no tiene ventas de este mes.")
+    return {**salida, "listo": True, "cantidad": len(dato["ventas"]), "base": float(r["base"]),
+            "anticipo": round(sum(f["anticipo"] for f in filas), 2), "filas": filas, "avisos": avisos}
+
+
+def _original(periodo: str, cliente_id: str):
+    return almacen.DATOS / "provision" / "archivos" / f"{periodo}_{cliente_id}.bin"
+
+
+def guardar_original(periodo: str, cliente_id: str, datos: bytes) -> None:
+    """El Excel tal como lo bajó el bot de Xubio, para mostrarlo en la vista previa."""
+    ruta = _original(periodo, cliente_id)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_bytes(datos)
+
+
+def traido(periodo: str, cliente_id: str) -> dict:
+    """Lo que se bajó de Xubio para un cliente: el Libro IVA Ventas del mes, comprobante por comprobante."""
+    dato = bajados(periodo).get(cliente_id)
+    if not dato or "ventas" not in dato:
+        raise KeyError("Todavía no se bajaron las ventas de ese cliente.")
+    ventas = [{"fecha": v["fecha"], "tipo": v["tipo"], "numero": v["numero"], "nombre": v["nombre"], "cuit": v["cuit"],
+               "neto": round(sum(v["neto"].values()), 2), "iva": round(sum(v["iva"].values()), 2),
+               "otros": round(v["no_gravado"] + v["internos"] + v["percepcion_iibb"] + v["percepcion_iva"] + v["retencion_iva"], 2),
+               "total": v["total"]} for v in dato["ventas"]]
+    suma = {k: round(sum(v[k] for v in ventas), 2) for k in ("neto", "iva", "otros", "total")}
+    ruta = _original(periodo, cliente_id)
+    hojas = vistas.original(dato.get("archivo", ""), ruta.read_bytes()) if ruta.exists() else []
+    return {"archivo": dato.get("archivo", ""), "cuando": dato["cuando"], "ventas": ventas, "totales": suma, "hojas": hojas}
+
+
+def bloques(periodo: str, ids: list[str] | None = None) -> list[dict]:
+    """Los clientes cargados (o los de `ids`), con lo que haya de cada uno en el mes."""
+    clientes = [c for c in almacen.clientes() if ids is None or c["id"] in ids]
+    return [bloque(c, periodo) for c in clientes]
 
 
 def hoja(periodo: str, clientes: list[dict]) -> Hoja:
-    """La hoja «MMAAAA» del archivo: título con el cliente, encabezado, una fila por jurisdicción y el total."""
-    h = Hoja(f"{periodo[5:]}{periodo[:4]}", [23, 21.7, 13, 16.7, 9.1, 22.9])
+    """La hoja «MMAAAA» del archivo, como la del estudio: por cliente, título, encabezado, una fila por
+    jurisdicción y el total, con dos filas libres entre bloques. Mismas fórmulas y formatos."""
+    h = Hoja(f"{periodo[5:]}{periodo[:4]}", [23, 21.71, 13, 16.71, 9.14, 22.86])
+    h.grilla = False
     fila = 1
     for c in clientes:
         h.poner(f"A{fila}", c["cliente"], "ptitulo", hasta=f"F{fila}")
@@ -53,32 +111,36 @@ def hoja(periodo: str, clientes: list[dict]) -> Hoja:
         for r, f in enumerate(c["filas"], start=primera):
             h.poner(f"A{r}", _rotulo(f["codigo"]))
             if r == primera:
-                h.poner(f"B{r}", c["base"], formato="dos")
-            h.poner(f"C{r}", f["coeficiente"], formato="coef")
+                h.poner(f"B{r}", c["base"], formato="pbase")
+            h.poner(f"C{r}", f["coeficiente"], formato="pcoef")
             ajuste = f"+{f['ajuste_base']}" if f["ajuste_base"] else ""
-            h.poner(f"D{r}", f"=ROUND($B${primera}*C{r},2){ajuste}", formato="pesos")
-            h.poner(f"E{r}", round(f["alicuota"] / 100, 6), formato="alic")
-            h.poner(f"F{r}", f"=ROUND(D{r}*E{r},2)", formato="pesos")
+            h.poner(f"D{r}", f"=+$B${primera}*C{r}{ajuste}", formato="pesos")
+            h.poner(f"E{r}", round(f["alicuota"] / 100, 6), formato="palic")
+            h.poner(f"F{r}", f"=+D{r}*E{r}", formato="pesos")
         total = primera + max(len(c["filas"]), 1)
-        h.poner(f"A{total}", "Total", "ptotalc")
-        h.poner(f"B{total}", None, "ptotal")
-        h.poner(f"C{total}", f"=SUM(C{primera}:C{total - 1})", "ptotal", "coef")
+        h.poner(f"A{total}", "Total", "ptotalc", "pcont")
+        h.poner(f"B{total}", None, "ptotalc", "pcont")
+        h.poner(f"C{total}", f"=SUM(C{primera}:C{total - 1})", "ptotal", "pcant")
         h.poner(f"D{total}", f"=SUM(D{primera}:D{total - 1})", "ptotal", "pesos")
-        h.poner(f"E{total}", None, "ptotal")
+        h.poner(f"E{total}", None, "ptotal", "pesos")
         h.poner(f"F{total}", f"=SUM(F{primera}:F{total - 1})", "ptotal", "pesos")
         fila = total + 3
     if not clientes:
-        h.poner("A1", f"No hay liquidaciones de {periodo[5:]}/{periodo[:4]}.")
+        h.poner("A1", f"Elegí clientes y bajá sus ventas de {periodo[5:]}/{periodo[:4]} de Xubio.")
     return h
 
 
-def vista(periodo: str) -> dict:
-    clientes = del_mes(periodo)
-    return {"periodo": periodo, "meses": meses(), "clientes": clientes, "hoja": pintar([hoja(periodo, clientes)], 1)[0]}
+def elegidos(periodo: str, ids: list[str] | None) -> list[dict]:
+    """Los bloques que van a la hoja: los elegidos que ya tienen las ventas."""
+    return [b for b in bloques(periodo, ids) if b["listo"]]
 
 
-def excel(periodo: str) -> bytes:
+def vista(periodo: str, ids: list[str] | None = None) -> dict:
+    return {"periodo": periodo, "clientes": bloques(periodo), "hoja": pintar([hoja(periodo, elegidos(periodo, ids))], 1)[0]}
+
+
+def excel(periodo: str, ids: list[str] | None = None) -> bytes:
     wb = Workbook()
     wb.remove(wb.active)
-    escribir(wb, hoja(periodo, del_mes(periodo)), logo=False)
+    escribir(wb, hoja(periodo, elegidos(periodo, ids)), logo=False)
     return guardar(wb)
