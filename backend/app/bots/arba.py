@@ -5,6 +5,8 @@ Es un ZIP con un TXT por tipo: P percepciones, R retenciones, B bancarias y T ta
 
 from __future__ import annotations
 
+import re
+
 from .comun import FalloBot, Pedido, contenido, esperar_red, ir, navegador
 
 
@@ -14,7 +16,7 @@ def bajar(pedido: Pedido) -> None:
         ir(page, pedido, "https://web.arba.gov.ar/")
         page.click("a.jsAutogestionIngreso")
         page.wait_for_selector("input#CUIT", state="visible")
-        page.fill("input#CUIT", pedido.usuario)
+        page.fill("input#CUIT", re.sub(r"\D", "", pedido.usuario))
         page.fill("input#clave_Cuit", pedido.clave)
         page.click('button[type="submit"].btn-primary:has-text("Ingresar")')
         esperar_red(page)

@@ -65,7 +65,8 @@ def _esperar(page: Page, pedido: Pedido, selector: str) -> None:
 def _entrar(page: Page, pedido: Pedido) -> None:
     pedido.paso("Entrando")
     ir(page, pedido, "https://auth.afip.gob.ar/contribuyente_/login.xhtml")
-    page.fill("id=F1:username", pedido.usuario)
+    # El campo es numérico: con los guiones del CUIT, Chrome no deja escribir.
+    page.fill("id=F1:username", re.sub(r"\D", "", pedido.usuario))
     page.click("id=F1:btnSiguiente")
     _esperar(page, pedido, "id=F1:password")
     page.fill("id=F1:password", pedido.clave)

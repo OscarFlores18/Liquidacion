@@ -37,7 +37,7 @@ def bajar(pedido: Pedido) -> None:
         esperar_red(page)
         page.click('a:has-text("Clave Ciudad")')
         page.wait_for_selector("input#cuit", state="visible")
-        page.fill("input#cuit", pedido.usuario)
+        page.fill("input#cuit", re.sub(r"\D", "", pedido.usuario))
         page.fill("input#clave", pedido.clave)
         page.click('a.btn-primary:has-text("Ingresar")')
 
