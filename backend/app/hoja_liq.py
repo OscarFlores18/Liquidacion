@@ -10,7 +10,7 @@ from datetime import date
 
 from .borrador import Hoja
 from .hojas_fo import tiene_sirtac
-from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista, nuevas
+from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista, formula_variables, nuevas
 
 FILA_JURISDICCION = {901: 14, 902: 16, **{c: 17 + i for i, c in enumerate(range(903, 925))}}
 _ROTULOS = {901: "901-CABA", 902: "902-BUENOS AIRES (*)", 922: "922-SGO. DEL ESTERO", 923: "923-T.DEL FUEGO A.I.A.S."}
@@ -80,6 +80,8 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         # San Juan y Tierra del Fuego llevan un adicional sobre el impuesto o sobre la base.
         extra = f"+ROUND(ROUND(H{f}*E{f},2)*{ADICIONAL_IMPUESTO[codigo]},2)" if codigo in ADICIONAL_IMPUESTO else \
             f"+ROUND(E{f}*{ADICIONAL_BASE[codigo]},2)" if codigo in ADICIONAL_BASE else ""
+        # CABA: el impuesto y la base incluyen la fila de transporte.
+        extra += formula_variables(j, f"ROUND(H{f}*E{f},2)" + ("+I15" if codigo == 901 else ""), f"E{f}" + ("+E15" if codigo == 901 else ""))
         h.poner(f"I{f}", f"=ROUND(H{f}*E{f},2){extra}", formato="importe")
         for col, tipo in (("J", "retencion"), ("K", "percepcion"), ("L", "recaudacion")):
             # Lo informado para una jurisdicción que no está en la liquidación no se toma: lo avisan los controles.

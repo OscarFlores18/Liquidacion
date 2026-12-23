@@ -1,6 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { BuscarJurisdicciones } from './buscar-jurisdicciones';
 import { CargaClientes } from './clientes-carga';
+import { VACIA, Variables, conDetalle } from './variables';
 import { Api } from './core/api';
 import { CuitPipe, ImportePipe } from './core/formato';
 import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, JurisdiccionHallada, Sistema, nombreJurisdiccion } from './core/modelos';
@@ -34,7 +35,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
 /** Datos fijos de cada cliente: coeficientes, alícuotas y las claves que usan los bots. */
 @Component({
   selector: 'app-clientes',
-  imports: [BuscarJurisdicciones, CampoCuenta, CampoImporte, CargaClientes, CuitPipe, ImportePipe],
+  imports: [BuscarJurisdicciones, Variables, CampoCuenta, CampoImporte, CargaClientes, CuitPipe, ImportePipe],
   template: `
     <div class="ej-cab-fila">
       <div class="ej-cab-info">
@@ -126,11 +127,14 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
                 <tr>
                   <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong>
                     @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
-                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }</td>
+                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }
+                    <label class="lq-nueva" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
+                      <input type="checkbox" [checked]="!!j.variables?.length" (change)="cambiarFila(i, { variables: $any($event.target).checked ? [vacia] : [] })" /> Tiene variable</label></td>
                   <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /> }</td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>
+                @if (conDetalle(j)) { <tr class="va-renglon"><td colspan="4"><app-variables [codigo]="j.codigo" [nombre]="nombre(j.codigo)" [variables]="j.variables" (cambio)="cambiarFila(i, { variables: $event })" /></td></tr> }
               } @empty {
                 <tr><td colspan="4" class="mf-tenue">Agregá al menos una jurisdicción.</td></tr>
               }
@@ -245,6 +249,9 @@ export class PantallaClientes {
   protected cambiarFila(i: number, parte: Partial<JurisdiccionCliente>): void {
     this.cambiar({ jurisdicciones: this.datos().jurisdicciones.map((j, n) => (n === i ? { ...j, ...parte } : j)) });
   }
+
+  protected readonly vacia = VACIA;
+  protected readonly conDetalle = conDetalle;
 
   protected marcarNueva(i: number, nueva: boolean): void {
     this.cambiarFila(i, nueva ? { nueva, coeficiente: 0 } : { nueva, alta: null });

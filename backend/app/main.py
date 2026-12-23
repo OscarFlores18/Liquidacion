@@ -62,6 +62,14 @@ Importe = Annotated[float, Field(ge=-1e13, le=1e13, allow_inf_nan=False)]
 Categoria = Literal["ri", "mono"]
 
 
+class Variable(BaseModel):
+    """Un porcentaje que se le suma o se le resta al impuesto de una jurisdicción."""
+    signo: Literal["suma", "resta"]
+    porcentaje: float = Field(ge=0, le=100)
+    sobre: Literal["impuesto", "base"] = "impuesto"
+    motivo: str = Field(default="", max_length=80)
+
+
 class JurisdiccionCliente(BaseModel):
     codigo: int = Field(ge=901, le=924)
     coeficiente: float = Field(ge=0, le=1)
@@ -69,6 +77,9 @@ class JurisdiccionCliente(BaseModel):
     # Sin coeficiente hasta la declaración anual: tributa por lo vendido en esa provincia. `alta`: AAAA-MM, si se sabe.
     nueva: bool = False
     alta: str | None = Field(default=None, pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+
+    # None: todavía no se contestó si tiene; lista vacía: no tiene.
+    variables: list[Variable] | None = Field(default=None, max_length=4)
 
     @model_validator(mode="after")
     def _sin_coeficiente(self):

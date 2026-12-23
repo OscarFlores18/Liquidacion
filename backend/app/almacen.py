@@ -321,6 +321,9 @@ def aplicar_padron(liq: dict, padron: dict[int, tuple[str | None, str | None]]) 
 
 
 def aplicar_papel(liq: dict, papel: dict) -> dict:
+    # La planilla no dice lo que se le suma o resta al impuesto: se conserva lo que ya estaba.
+    antes = {int(j["codigo"]): j.get("variables") for j in liq["jurisdicciones"]}
+    papel = {**papel, "jurisdicciones": [{**j, "variables": antes.get(int(j["codigo"]))} for j in papel["jurisdicciones"]]}
     for campo in ("jurisdicciones", "transporte", "iva", "vencimiento"):
         liq[campo] = papel[campo]
     return liq

@@ -24,7 +24,7 @@ from openpyxl.formatting.rule import FormulaRule
 from openpyxl.utils import column_index_from_string, get_column_letter
 from xml.sax.saxutils import escape
 
-from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista
+from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista, formula_variables
 
 LOGO = Path(__file__).parent / "recursos" / "logo.jpeg"
 CONTABLE = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-'
@@ -267,6 +267,8 @@ def _liquidacion(liq: dict, r: dict, ventas: dict[str, str], compras: dict[str, 
             extra = f"+ROUND(ROUND(E{f}*H{f},2)*{ADICIONAL_IMPUESTO[codigo]},2)"
         elif codigo in ADICIONAL_BASE:
             extra = f"+ROUND(E{f}*{ADICIONAL_BASE[codigo]},2)"
+        suya = next(j for j in liq["jurisdicciones"] if int(j["codigo"]) == codigo)
+        extra += formula_variables(suya, f"ROUND(E{f}*H{f},2)" + (f"+I{f + 1}" if transporte else ""), f"E{f}" + (f"+E{f + 1}" if transporte else ""))
         h.poner(f"I{f}", f"=ROUND(E{f}*H{f},2){extra}", formato="importe")
         for col, campo in (("J", "retenciones"), ("K", "percepciones"), ("L", "recaudaciones")):
             h.poner(f"{col}{f}", float(fila[campo]), formato="importe")

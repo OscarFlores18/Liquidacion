@@ -23,6 +23,7 @@ JURISDICCIONES = {
 # Adicionales del FO 04-03: San Juan, 20 % del impuesto; Tierra del Fuego, 0,5 % de la base.
 ADICIONAL_IMPUESTO = {918: Decimal("0.2")}
 ADICIONAL_BASE = {923: Decimal("0.005")}
+CHACO = 906  # Tiene dos 10 % distintos, los dos sobre el impuesto: se pregunta cuáles le tocan al cliente.
 
 # SIRCREB y SIRTAC (de SIFERE) informan la misma plata que las recaudaciones de ARBA para Buenos Aires.
 # Manda SIFERE: es lo que figura en «Retenciones y coeficientes». Lo de ARBA queda para el detalle por banco.
@@ -234,6 +235,31 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
 # --- IIBB ------------------------------------------------------------------------
 
 
+def _porcentaje(valor: Decimal) -> str:
+    return f"{valor.normalize():f}".replace(".", ",") + " %"
+
+
+def _variables(codigo: int, j: dict, impuesto: Decimal, base: Decimal) -> list[dict]:
+    """Lo que se le suma o se le resta al impuesto: lo fijo de la planilla y lo que cargó la persona."""
+    fijas = [(ADICIONAL_IMPUESTO, "impuesto"), (ADICIONAL_BASE, "base")]
+    lista = [{"signo": "suma", "porcentaje": tabla[codigo] * 100, "sobre": sobre, "motivo": "adicional de la provincia"} for tabla, sobre in fijas if codigo in tabla]
+    lista += [{**v, "porcentaje": dec(v["porcentaje"])} for v in j.get("variables") or []]
+    return [{**v, "importe": redondear((base if v["sobre"] == "base" else impuesto) * v["porcentaje"] / 100) * (-1 if v["signo"] == "resta" else 1)} for v in lista]
+
+
+def formula_variables(j: dict, impuesto: str, base: str) -> str:
+    """Lo mismo que `_variables`, solo lo que cargó la persona, para sumar a la fórmula de la celda IMPUESTO."""
+    return "".join(f"{'-' if v['signo'] == 'resta' else '+'}ROUND(({base if v['sobre'] == 'base' else impuesto})*{dec(v['porcentaje']) / 100:f},2)"
+                   for v in j.get("variables") or [] if v["porcentaje"])
+
+
+def _explicar_variables(fila: dict) -> str:
+    """«Chaco: al impuesto de $ 1.000,00 se le restó el 10 % ($ 100,00). Queda en $ 900,00.»"""
+    partes = [f"se le {'restó' if v['signo'] == 'resta' else 'sumó'} el {_porcentaje(v['porcentaje'])}{' de la base' if v['sobre'] == 'base' else ''} "
+              f"({pesos(abs(v['importe']))}{', ' + v['motivo'] if v['motivo'] else ''})" for v in fila["variables"] if v["importe"]]
+    return f"{fila['nombre']}: al impuesto de {pesos(fila['impuesto'])} {' y '.join(partes)}. Queda en {pesos(fila['impuesto'] + fila['adicional'])}." if partes else ""
+
+
 def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     transporte = dec(liq.get("transporte", {}).get("base"))
     alicuota_transporte = dec(liq.get("transporte", {}).get("alicuota"))
@@ -251,8 +277,8 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
         imponible = propias[codigo] if codigo in propias else redondear(general * coeficiente) - base_transporte
         neto = imponible + dec(j.get("ajuste_base"))
         impuesto = redondear(neto * alicuota / 100) + redondear(base_transporte * alicuota_transporte / 100)
-        adicional = redondear(impuesto * ADICIONAL_IMPUESTO.get(codigo, CERO)
-                              + neto * ADICIONAL_BASE.get(codigo, CERO))
+        variables = _variables(codigo, j, impuesto, neto + base_transporte)
+        adicional = sum((v["importe"] for v in variables), CERO)
         retenciones = creditos.get((codigo, "retencion"), CERO)
         percepciones = creditos.get((codigo, "percepcion"), CERO)
         recaudaciones = creditos.get((codigo, "recaudacion"), CERO)
@@ -263,7 +289,7 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
             "codigo": codigo, "nombre": JURISDICCIONES.get(codigo, str(codigo)), "nueva": codigo in propias,
             "coeficiente": coeficiente, "imponible": imponible, "ajuste_base": dec(j.get("ajuste_base")),
             "base_transporte": base_transporte, "neto": neto, "alicuota": alicuota,
-            "impuesto": impuesto, "adicional": adicional, "retenciones": retenciones,
+            "impuesto": impuesto, "adicional": adicional, "variables": variables, "retenciones": retenciones,
             "percepciones": percepciones, "recaudaciones": recaudaciones, "saldo_anterior": anterior,
             "a_pagar": a_pagar, "a_favor": max(-saldo, CERO),
         })
@@ -273,6 +299,7 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     # Si todas son nuevas no hay coeficientes: está bien siempre que no quede nada sin repartir.
     completo = total["coeficiente"] == 1 or bool(filas) and len(propias) == len(filas) and not general
     return {"filas": filas, "total": total, "general": general, "reparto_ok": completo,
+            "avisos_impuesto": [t for f in filas if (t := _explicar_variables(f))],
             "por_provincia": [{"nombre": n, "importe": v} for n, v in sorted(por_provincia.items(), key=lambda x: -x[1])]}
 
 
@@ -393,6 +420,23 @@ def _controlar_nuevas(liq: dict, iibb: dict, agregar) -> None:
                     "Destildá «Nueva» y cargá los coeficientes nuevos, también en Clientes.")
 
 
+def _controlar_variables(liq: dict, iibb: dict, agregar) -> None:
+    """Lo que se le sumó o restó al impuesto se dice siempre: en el Excel queda adentro de la columna IMPUESTO."""
+    por_codigo = {int(j["codigo"]): j for j in liq["jurisdicciones"]}
+    for f in iibb["filas"]:
+        texto = _explicar_variables(f)
+        if any(not v["porcentaje"] for v in f["variables"]):
+            agregar("aviso", f"Falta el porcentaje de la variable de {f['nombre']}", "Está marcada, pero en cero no suma ni resta nada.", "Completalo en Cálculo, Ingresos Brutos, o quitá la variable.")
+        if f["impuesto"] > 0 > f["impuesto"] + f["adicional"]:
+            agregar("error", f"En {f['nombre']} se resta más que el impuesto", texto, "Revisá el porcentaje y sobre qué se calcula en Cálculo, Ingresos Brutos.")
+        elif texto:
+            agregar("ok", texto)
+        if f["codigo"] == CHACO and por_codigo[CHACO].get("variables") is None:
+            agregar("aviso", "Falta decir qué 10 % se aplica en Chaco",
+                    "Hay dos, los dos sobre el impuesto: el adicional de la Ley 666-K, que se suma, y la bonificación de la Ley 2077-F, que se resta y es para quien cumple y tiene sede en Chaco. Todavía no se aplicó ninguno.",
+                    "Elegilo en Cálculo, Ingresos Brutos, y también en Clientes para los meses que siguen.")
+
+
 def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces: list[dict]) -> list[dict]:
     salida = []
 
@@ -413,6 +457,7 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
     elif suma:
         agregar("ok", "Los coeficientes suman 1")
     _controlar_nuevas(liq, iibb, agregar)
+    _controlar_variables(liq, iibb, agregar)
     sin_alicuota = [f["nombre"] for f in iibb["filas"] if f["neto"] and not f["alicuota"]]
     if sin_alicuota:
         agregar("error", "Falta la alícuota", f"Sin alícuota el impuesto da cero: {', '.join(sin_alicuota)}.", "Cargala en Cálculo, Ingresos Brutos.")

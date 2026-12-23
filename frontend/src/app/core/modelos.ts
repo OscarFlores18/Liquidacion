@@ -15,6 +15,16 @@ export interface JurisdiccionCliente {
   nueva?: boolean;
   /** Desde cuándo, si lo dijo el padrón (AAAA-MM). */
   alta?: string | null;
+  /** Lo que se le suma o resta al impuesto. Sin lista: no se contestó; vacía: no tiene. */
+  variables?: Variable[] | null;
+}
+
+/** Un porcentaje que se le suma o se le resta al impuesto de una jurisdicción. */
+export interface Variable {
+  signo: 'suma' | 'resta';
+  porcentaje: number;
+  sobre: 'impuesto' | 'base';
+  motivo: string;
 }
 
 /** Responsable Inscripto o Monotributista. */
@@ -101,6 +111,7 @@ export interface FilaIibb extends TotalesIibb {
   codigo: number;
   nombre: string;
   nueva: boolean;
+  variables: (Variable & { importe: number })[];
 }
 
 export interface Asiento {
@@ -148,6 +159,8 @@ export interface Resultado {
     /** Lo que se reparte por coeficiente: la base menos las ventas de las jurisdicciones nuevas. */
     general: number;
     reparto_ok: boolean;
+    /** Qué se le sumó o restó al impuesto, en palabras. */
+    avisos_impuesto: string[];
     /** Solo si hay una jurisdicción nueva. */
     por_provincia: { nombre: string; importe: number }[];
   };

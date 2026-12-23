@@ -390,7 +390,8 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
             # Una jurisdicción nueva sigue siéndolo hasta que el archivo le traiga un coeficiente.
             sigue = anteriores.get(codigo, {}).get("nueva") and not j["coeficiente"]
             filas.append({"codigo": codigo, "coeficiente": j["coeficiente"], "alicuota": alicuota}
-                         | ({k: anteriores[codigo].get(k) for k in ("nueva", "alta")} if sigue else {}))
+                         | ({k: anteriores[codigo].get(k) for k in ("nueva", "alta")} if sigue else {})
+                         | {k: v for k, v in anteriores.get(codigo, {}).items() if k == "variables"})
     else:
         base = anteriores or {c: {"codigo": c, "coeficiente": 0.0, "alicuota": a} for c, a in ALICUOTA_HABITUAL.items()}
         filas = [{**j, **{k: v for k, v in traido["jurisdicciones"].get(c, {}).items() if k == "alicuota"}} for c, j in sorted(base.items())]

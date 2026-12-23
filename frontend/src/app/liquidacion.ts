@@ -8,6 +8,7 @@ import { Avance } from './avance';
 import { BuscarJurisdicciones } from './buscar-jurisdicciones';
 import { Comparador } from './comparador';
 import { Papel } from './papel';
+import { VACIA, Variables, conDetalle } from './variables';
 import { Visor } from './visor';
 
 type Paso = 'archivos' | 'revision' | 'calculo' | 'excel';
@@ -31,7 +32,7 @@ const A_MANO: Record<string, string> = {
 /** Una liquidación, en orden: los archivos, la revisión, el cálculo y el Excel. Sin los archivos no se sigue. */
 @Component({
   selector: 'app-liquidacion',
-  imports: [Avance, BuscarJurisdicciones, CampoImporte, Comparador, CuitPipe, FechaPipe, ImportePipe, Papel, PeriodoPipe, RouterLink, Visor, Zona],
+  imports: [Avance, BuscarJurisdicciones, Variables, CampoImporte, Comparador, CuitPipe, FechaPipe, ImportePipe, Papel, PeriodoPipe, RouterLink, Visor, Zona],
   templateUrl: './liquidacion.html',
 })
 export class PantallaLiquidacion {
@@ -157,6 +158,10 @@ export class PantallaLiquidacion {
   protected aplicarPadron(): Promise<void> {
     return this.hacer(async () => this.liq.set(await this.api.aplicarPadron(this.id())));
   }
+
+  protected readonly abs = Math.abs;
+  protected readonly vacia = VACIA;
+  protected readonly conDetalle = conDetalle;
 
   protected marcarNueva(codigo: number, nueva: boolean): void {
     this.cambiarFila(codigo, nueva ? { nueva, coeficiente: 0 } : { nueva, alta: null });

@@ -116,9 +116,11 @@ def bloque(cliente: dict, periodo: str) -> dict:
         return {**salida, "bajado": "", "error": f"{nuevas} es una jurisdicción nueva: falta Ventas por Provincia. Bajá de nuevo las ventas de Xubio."}
     r = calculo.calcular(liq)
     filas = [{"codigo": f["codigo"], "coeficiente": float(f["coeficiente"]), "alicuota": float(f["alicuota"]), "nueva": f["nueva"],
-              "ajuste_base": float(f["ajuste_base"]), "base": float(f["neto"]), "anticipo": float(f["impuesto"] + f["adicional"])}
+              "ajuste_base": float(f["ajuste_base"]), "base": float(f["neto"]), "adicional": float(f["adicional"]), "anticipo": float(f["impuesto"] + f["adicional"])}
              for f in r["iibb"]["filas"]]
-    avisos = []
+    avisos = list(r["iibb"]["avisos_impuesto"])
+    if any(int(j["codigo"]) == calculo.CHACO and j.get("variables") is None for j in liq["jurisdicciones"]):
+        avisos.append("Falta decir en Clientes qué 10 % se aplica en Chaco: todavía no se sumó ni se restó.")
     suma = round(sum(f["coeficiente"] for f in filas), 6)
     if not filas:
         avisos.append("El cliente no tiene jurisdicciones: cargalas en Clientes.")
@@ -184,7 +186,7 @@ def hoja(periodo: str, clientes: list[dict]) -> Hoja:
             general = f"($B${primera}{nuevas})" if nuevas else f"$B${primera}"
             h.poner(f"D{r}", f["base"] if f["nueva"] else f"=+{general}*C{r}{ajuste}", formato="pesos")
             h.poner(f"E{r}", round(f["alicuota"] / 100, 6), formato="palic")
-            h.poner(f"F{r}", f"=+D{r}*E{r}", formato="pesos")
+            h.poner(f"F{r}", f"=+D{r}*E{r}" + (f"{f['adicional']:+.2f}" if f["adicional"] else ""), formato="pesos")
         total = primera + max(len(c["filas"]), 1)
         h.poner(f"A{total}", "Total", "ptotalc", "pcont")
         h.poner(f"B{total}", None, "ptotalc", "pcont")

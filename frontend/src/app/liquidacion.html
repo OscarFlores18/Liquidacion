@@ -55,6 +55,12 @@
     <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" (click)="ir('revision')">Ver qué hacer</button>
   </div>
 }
+@if (paso() !== 'archivos' && !comparando() && !faltan().length && l.resultado.iibb.avisos_impuesto.length) {
+  <div class="mf-aviso">
+    @for (t of l.resultado.iibb.avisos_impuesto; track t) { <p><strong>{{ t }}</strong></p> }
+    <p>En el Excel no se detalla: ya está descontado o sumado en la columna IMPUESTO de la hoja Liq.</p>
+  </div>
+}
 @if (paso() !== 'archivos' && faltan().length) {
   <section class="mf-panel ps-bloqueado">
     <span class="ps-candado" aria-hidden="true">🔒</span>
@@ -273,14 +279,17 @@
                 <tr>
                   <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}
                     @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
-                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(f.codigo, $any($event.target).checked)" /> Nueva</label> }</th>
+                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(f.codigo, $any($event.target).checked)" /> Nueva</label> }
+                    <label class="lq-nueva" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
+                      <input type="checkbox" [checked]="!!j.variables?.length" (change)="cambiarFila(f.codigo, { variables: $any($event.target).checked ? [vacia] : [] })" /> Tiene variable</label></th>
                   <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /> }</td>
                   <td class="num">{{ f.imponible | importe }}
                     @if (f.base_transporte) { <small class="lq-nota">+ {{ f.base_transporte | importe }} transporte</small> }</td>
                   <td class="num"><app-importe [etiqueta]="'Ajuste de base de ' + f.nombre" [valor]="j.ajuste_base" (cambio)="cambiarFila(f.codigo, { ajuste_base: $event })" /></td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + f.nombre" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(f.codigo, { alicuota: $event })" /></td>
                   <td class="num"><strong>{{ f.impuesto | importe }}</strong>
-                    @if (f.adicional) { <small class="lq-nota">+ {{ f.adicional | importe }} adicional</small> }</td>
+                    @for (v of f.variables; track $index) { @if (v.importe) { <small class="lq-nota" [title]="v.motivo">{{ v.signo === 'resta' ? '−' : '+' }} {{ abs(v.importe) | importe }} ({{ v.porcentaje | importe: 2 }} %)</small> } }
+                    @if (f.adicional) { <small class="lq-nota">= {{ f.impuesto + f.adicional | importe }}</small> }</td>
                   <td class="num">{{ f.retenciones | importe }}</td>
                   <td class="num">{{ f.percepciones | importe }}</td>
                   <td class="num">{{ f.recaudaciones | importe }}</td>
@@ -289,13 +298,14 @@
                   <td class="num lq-favor">{{ f.a_favor | importe }}</td>
                   <td><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarJurisdiccion(f.codigo)" [attr.aria-label]="'Quitar ' + f.nombre" title="Quitar">✕</button></td>
                 </tr>
+                @if (conDetalle(j)) { <tr class="va-renglon"><td colspan="13"><app-variables [codigo]="f.codigo" [nombre]="f.nombre" [variables]="j.variables" (cambio)="cambiarFila(f.codigo, { variables: $event })" /></td></tr> }
               } } @empty { <tr><td colspan="13" class="mf-vacio">Agregá las jurisdicciones del cliente.</td></tr> }
             </tbody>
             <tfoot>
               <tr>
                 <td>Total</td><td class="num" [class.lq-mal]="!r.iibb.reparto_ok">{{ r.iibb.total.coeficiente | importe: 6 }}</td>
                 <td class="num">{{ r.iibb.total.imponible + r.iibb.total.base_transporte | importe }}</td><td></td><td></td>
-                <td class="num">{{ r.iibb.total.impuesto | importe }}</td><td class="num">{{ r.iibb.total.retenciones | importe }}</td>
+                <td class="num">{{ r.iibb.total.impuesto + r.iibb.total.adicional | importe }}</td><td class="num">{{ r.iibb.total.retenciones | importe }}</td>
                 <td class="num">{{ r.iibb.total.percepciones | importe }}</td><td class="num">{{ r.iibb.total.recaudaciones | importe }}</td>
                 <td class="num">{{ r.iibb.total.saldo_anterior | importe }}</td><td class="num">{{ r.iibb.total.a_pagar | importe }}</td>
                 <td class="num lq-favor">{{ r.iibb.total.a_favor | importe }}</td>
