@@ -9,7 +9,7 @@ IVA, asientos y controles. Angular (página), Python con FastAPI (cálculo) y Pl
 .\iniciar.ps1
 ```
 
-Abre http://localhost:4230. La primera vez instala las dependencias. Necesita Python, Node y Google Chrome.
+Abre http://localhost:4200. La primera vez instala las dependencias. Necesita Python, Node y Google Chrome.
 
 ## Uso
 
