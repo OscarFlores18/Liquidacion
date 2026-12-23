@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, descargas, excel, provision, provision_xubio, vistas
+from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, deducciones, deducciones_sifere, descargas, excel, provision, provision_xubio, vistas
 from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 from .lectores import cuit as limpiar_cuit
 
@@ -288,6 +288,76 @@ def _periodo(periodo: str | None) -> str:
 def _ids(ids: str | None) -> list[str] | None:
     """Los clientes elegidos (ids separados por coma); sin el parámetro, todos."""
     return None if ids is None else [x for x in ids.split(",") if x]
+
+
+@app.get("/api/deducciones")
+def ver_deducciones(periodo: str | None = None):
+    """Carga de deducciones en SIFERE: los lotes de percepciones y retenciones de ARBA y AGIP de cada cliente."""
+    return _json(deducciones.vista(_periodo(periodo)))
+
+
+@app.get("/api/deducciones/{periodo}/{cliente_id}/{lote}")
+def bajar_lote(periodo: str, cliente_id: str, lote: str):
+    try:
+        liq = almacen.liquidacion(f"{cliente_id}_{_periodo(periodo)}")
+        nombre, datos = deducciones.archivo(liq, lote)
+    except (almacen.NoExiste, KeyError) as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return Response(datos, media_type="text/plain", headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@app.post("/api/deducciones/{periodo}/{cliente_id}/traer")
+def traer_deducciones(periodo: str, cliente_id: str):
+    """Los bots de ARBA y AGIP (según las jurisdicciones del cliente) bajan lo del mes a su liquidación."""
+    try:
+        cliente = almacen.cliente(cliente_id)
+        sitios = deducciones.cliente_del_mes(cliente, _periodo(periodo))["sitios"]
+        if not sitios:
+            raise ValueError("El cliente no tiene CABA ni Buenos Aires entre sus jurisdicciones: no hay nada que traer de AGIP ni de ARBA.")
+        liq = deducciones.preparar(cliente_id, _periodo(periodo))
+        descargas.iniciar(liq["id"], sitios)
+    except almacen.NoExiste as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return descargas.estado()
+
+
+class EnSifere(BaseModel):
+    cortar: bool = False  # Cerrar la sesión que ya esté abierta en SIFERE con ese CUIT.
+
+
+@app.post("/api/deducciones/{periodo}/{cliente_id}/sifere/{tarea}")
+def deducciones_en_sifere(periodo: str, cliente_id: str, tarea: str, datos: EnSifere):
+    """Probar el recorrido en SIFERE sin importar, o importar los lotes en el borrador del mes. Solo desde los botones."""
+    try:
+        deducciones_sifere.iniciar(tarea, _periodo(periodo), cliente_id, datos.cortar)
+    except almacen.NoExiste as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return deducciones_sifere.estado()
+
+
+@app.get("/api/deducciones-sifere")
+def ver_deducciones_sifere():
+    return deducciones_sifere.estado()
+
+
+@app.post("/api/deducciones-sifere/cancelar")
+def cancelar_deducciones_sifere():
+    deducciones_sifere.cancelar()
+    return deducciones_sifere.estado()
+
+
+@app.get("/api/deducciones-sifere/foto")
+def ver_foto_sifere():
+    imagen = deducciones_sifere.foto()
+    if not imagen:
+        raise HTTPException(404, "No quedó una foto.")
+    return Response(imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/provision")

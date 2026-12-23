@@ -1,4 +1,4 @@
-import { Component, ElementRef, Injectable, booleanAttribute, computed, inject, input, model, output, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, Injectable, booleanAttribute, computed, effect, inject, input, model, output, signal, viewChild } from '@angular/core';
 import { escribirNumero, leerNumero } from './formato';
 
 /** Guarda un archivo que llegó de la API con el nombre que corresponde. */
@@ -103,9 +103,12 @@ export class PanelAvisos {
   // showModal encierra el foco adentro y cierra con Escape.
   private readonly dialogo = viewChild<ElementRef<HTMLDialogElement>>('dialogo');
 
-  ngAfterViewChecked(): void {
-    const d = this.dialogo()?.nativeElement;
-    if (d && !d.open) d.showModal();
+  constructor() {
+    // Con un efecto se abre siempre, también si la pregunta no viene de un clic (la hace un bot al frenar).
+    effect(() => {
+      const d = this.dialogo()?.nativeElement;
+      if (d && !d.open) d.showModal();
+    });
   }
 }
 

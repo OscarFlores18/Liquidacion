@@ -21,6 +21,7 @@ import { PanelAvisos } from './core/ui';
         <nav class="flex flex-wrap gap-2" aria-label="Secciones">
           <a routerLink="/liquidaciones" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Liquidaciones</a>
           <a routerLink="/provision" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Provisión de IIBB</a>
+          <a routerLink="/deducciones" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Deducciones ARCA</a>
           <a routerLink="/clientes" routerLinkActive="activo" ariaCurrentWhenActive="page" class="cf-tab">Clientes</a>
         </nav>
       </div>

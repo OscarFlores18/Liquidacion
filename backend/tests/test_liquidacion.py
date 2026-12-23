@@ -1053,3 +1053,97 @@ def test_las_cuentas_del_asiento_salen_de_xubio_y_se_recomiendan_las_de_siempre(
     assert r.status_code == 200 and r.json()["debe"]["nombre"] == "Gastos, varios"
     assert api.put(f"/api/provision/cuentas/{cliente}", json={"debe": "9.9", "haber": "2.1.3.17"}).status_code == 400
     assert provision.bloques("2026-11", [cliente])[0]["cuentas"]["debe"]["codigo"] == "4.1.10"
+
+
+def test_los_lotes_de_sifere_salen_de_arba_y_agip_con_el_diseno_de_importacion():
+    from app import deducciones
+    mov = lectores._movimiento
+    liq = {"cuit": "20111111112", "periodo": "2026-11", "movimientos": [
+        mov("arba_per", "percepcion", 902, 1294.4, fecha_="2026-11-02", cuit_="30711111110", numero_="00002-00586848", datos={"tipo": "F", "letra": "A"}),
+        mov("agip_per", "percepcion", 901, 10294.22, fecha_="2026-11-05", cuit_="30722222220", numero_="A0   161100001634", datos={"tipo comprobante": "F"}),
+        mov("agip_per", "percepcion", 901, 86919.3, fecha_="2026-11-25", cuit_="30733333330", numero_="A0   14000000840799", datos={"tipo comprobante": "F"}),
+        mov("agip_per", "percepcion", 901, 3789, fecha_="2026-11-02", cuit_="30744444440", numero_="32246", datos={"tipo comprobante": "X"}),
+        mov("arba_per", "percepcion", 902, -577.03, fecha_="2026-11-25", cuit_="30711111110", numero_="01063-00257165", datos={"tipo": "C", "letra": "A"}),
+        mov("arba_ret", "retencion", 902, 500, fecha_="2026-11-10", cuit_="30755555550", numero_="00003-00001234", datos={"tipo": "F", "letra": "A"}),
+        mov("arba_banc", "recaudacion", 902, 999, fecha_="2026-11-01", cuit_="30766666660"),
+    ]}
+    lotes = deducciones.lotes(liq)
+    assert [f["linea"] for f in lotes["percepciones"]] == [
+        "90130-74444444-002/11/2026000000032246O 00003789,00",
+        "90130-72222222-005/11/2026161100001634FA00010294,22",
+        "90130-73333333-025/11/2026001400840799FA00086919,30",
+        "90230-71111111-002/11/2026000200586848FA00001294,40",
+        "90230-71111111-025/11/2026106300257165CA-0000577,03"]
+    assert all(len(f["linea"]) == 51 for f in lotes["percepciones"])
+    assert lotes["retenciones"][0]["linea"] == "90230-75555555-010/11/202600030000000000001234FA0000000000000000123400000500,00"
+    assert len(lotes["retenciones"][0]["linea"]) == 79
+    nombre, datos = deducciones.archivo(liq, "percepciones")
+    assert nombre == "PERCEPCIONES_SIFEREWEB_20111111112_202611.txt" and datos.count(b"\r\n") == 5
+
+
+def test_el_apartado_de_deducciones_muestra_los_lotes_de_cada_cliente():
+    liq = almacen.liquidacion(importar()["id"])
+    r = api.get(f"/api/deducciones?periodo={liq['periodo']}").json()
+    c = next(x for x in r["clientes"] if x["id"] == liq["cliente_id"])
+    assert c["liquidacion"] == liq["id"] and c["lotes"]["percepciones"]
+    archivo = api.get(f"/api/deducciones/{liq['periodo']}/{liq['cliente_id']}/percepciones")
+    assert archivo.status_code == 200 and archivo.text.startswith("90")
+    assert api.get(f"/api/deducciones/{liq['periodo']}/{liq['cliente_id']}/otra").status_code == 404
+
+
+def test_el_bot_de_sifere_solo_usa_el_borrador_del_mes():
+    from app.bots.comun import FalloBot
+    from app.bots.sifere_ddjj import borrador
+
+    editar = "javascript:editarDjMensual(window.document.formudj,{});"
+    presentada = ["202611 - 0", "4 - PRESENTADA", ""]
+    otro_mes = ["202610 - 1", "1 - BORRADOR", editar.format(5)]
+    assert borrador([["202611 - 1", "1 - BORRADOR", editar.format(77)], presentada, otro_mes], "2026-11") == "77"
+    with pytest.raises(FalloBot, match="ya está presentada"):
+        borrador([presentada, otro_mes], "2026-11")
+    with pytest.raises(FalloBot, match="No hay un borrador"):
+        borrador([otro_mes], "2026-11")
+    with pytest.raises(FalloBot, match="más de un borrador"):
+        borrador([["202611 - 1", "1 - BORRADOR", editar.format(7)], ["202611 - 2", "1 - BORRADOR", editar.format(8)]], "2026-11")
+
+
+def test_sifere_pregunta_antes_de_cortar_una_sesion(monkeypatch):
+    from app import credenciales, deducciones, deducciones_sifere
+    from app.bots import sifere_ddjj
+
+    renglones = {"percepciones": [{}], "retenciones": []}
+    monkeypatch.setattr(almacen, "cliente", lambda id_: {"id": id_, "nombre": "Uno SA", "cuit": "30500000015"})
+    monkeypatch.setattr(almacen, "liquidacion", lambda id_: {})
+    monkeypatch.setattr(deducciones, "cliente_del_mes", lambda c, p: {"liquidacion": "x", "faltan": [], "lotes": renglones})
+    monkeypatch.setattr(deducciones, "archivo", lambda liq, lote: ("P.txt", b"x"))
+    monkeypatch.setattr(credenciales, "leer", lambda *_: ("u", "c"))
+    pedidos = []
+
+    def llevar(pedido, lotes, importar, cortar):
+        pedidos.append((pedido.visible, importar, cortar, [x[0] for x in lotes]))
+        if not cortar:
+            raise sifere_ddjj.SesionAbierta("Hay una sesión abierta.")
+        return "Listo."
+
+    monkeypatch.setattr(sifere_ddjj, "llevar", llevar)
+
+    def correr(cortar):
+        assert api.post("/api/deducciones/2026-11/uno/sifere/importar", json={"cortar": cortar} if cortar else {}).status_code == 200
+        for _ in range(100):
+            if not (e := api.get("/api/deducciones-sifere").json())["activa"]:
+                return e
+            time.sleep(0.02)
+        raise AssertionError("no terminó")
+
+    assert correr(False)["situacion"] == "sesion"
+    assert correr(True)["situacion"] == "ok"
+    assert pedidos == [(False, True, False, ["percepciones"]), (False, True, True, ["percepciones"])]
+    assert api.post("/api/deducciones/2026-11/uno/sifere/presentar", json={}).status_code == 400
+
+
+def test_el_resultado_de_importar_en_sifere():
+    from app.bots.sifere_ddjj import resultado
+
+    texto = "Resultados de la importación del lote 1\nCantidad de registros en el lote:\t9\nCantidad insertados:\t7\nCantidad con error NO insertados:\t2\nCerrar"
+    assert resultado(texto) == (7, 2)
+    assert resultado("Cargando") is None

@@ -271,6 +271,18 @@ export interface Provision {
   hoja: HojaPapel;
 }
 
+/** El bot que lleva los lotes a SIFERE Web. «sesion»: ya hay una abierta con ese CUIT y hay que preguntar. */
+export interface BotSifere {
+  activa: boolean;
+  tarea: '' | 'probar' | 'importar';
+  periodo: string;
+  cliente: string;
+  situacion: '' | 'ok' | 'error' | 'sesion';
+  detalle: string;
+  foto: boolean;
+  registro: { hora: string; texto: string }[];
+}
+
 export interface PruebaXubio {
   activa: boolean;
   tarea: '' | 'bajar' | 'cuentas' | 'probar' | 'subir';
@@ -341,4 +353,26 @@ export interface EstadoActualizacion {
   estado: 'inactivo' | 'bajando' | 'lista' | 'instalando' | 'error';
   porcentaje: number;
   mensaje: string;
+}
+
+/** Un renglón del lote de SIFERE: los campos y la línea del archivo. */
+export interface RenglonLote {
+  jurisdiccion: number; cuit: string; agente: string; fecha: string; sucursal: string; constancia: string;
+  tipo: string; letra: string; original: string; importe: number; linea: string;
+}
+
+export interface DeduccionesCliente {
+  id: string; cliente: string; cuit: string;
+  /** La liquidación del mes, si está creada. */
+  liquidacion: string;
+  /** Los sitios que tocan por sus jurisdicciones: agip (901), arba (902). */
+  sitios: string[];
+  archivos: { clase: string; cantidad: number; cargado: string }[];
+  faltan: string[];
+  lotes: { percepciones: RenglonLote[]; retenciones: RenglonLote[] };
+}
+
+export interface Deducciones {
+  periodo: string;
+  clientes: DeduccionesCliente[];
 }

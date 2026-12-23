@@ -1,13 +1,21 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, CuentasAsiento, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
+import { Cliente, Clientes, CuentasAsiento, BotSifere, Deducciones, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
   private readonly http = inject(HttpClient);
 
   liquidaciones = () => this.pedir(this.http.get<Resumen[]>('/api/liquidaciones'));
+  deducciones = (periodo?: string) => this.pedir(this.http.get<Deducciones>('/api/deducciones', { params: periodo ? { periodo } : {} }));
+  loteSifere = (periodo: string, cliente: string, lote: string) =>
+    this.pedir(this.http.get(`/api/deducciones/${periodo}/${cliente}/${lote}`, { responseType: 'blob' }));
+  traerDeducciones = (periodo: string, cliente: string) => this.pedir(this.http.post<Descarga>(`/api/deducciones/${periodo}/${cliente}/traer`, {}));
+  llevarASifere = (tarea: 'probar' | 'importar', periodo: string, cliente: string, cortar: boolean) =>
+    this.pedir(this.http.post<BotSifere>(`/api/deducciones/${periodo}/${cliente}/sifere/${tarea}`, { cortar }));
+  botSifere = () => this.pedir(this.http.get<BotSifere>('/api/deducciones-sifere'));
+  cancelarSifere = () => this.pedir(this.http.post<BotSifere>('/api/deducciones-sifere/cancelar', {}));
   provision = (periodo?: string, ids?: string[]) =>
     this.pedir(this.http.get<Provision>('/api/provision', { params: { ...(periodo ? { periodo } : {}), ...(ids ? { ids: ids.join(',') } : {}) } }));
   provisionExcel = (periodo: string, ids: string[]) =>
