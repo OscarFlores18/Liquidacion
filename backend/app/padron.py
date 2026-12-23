@@ -53,7 +53,8 @@ def iniciar(cliente_id: str, periodo: str | None = None) -> None:
         _cancelar.clear()
         _foto.clear()
         _estado.update(_VACIO | {"activa": True, "cliente": cliente_id, "periodo": periodo, "paso": "Arrancando"})
-    pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar)
+    pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar,
+                    visible=True)  # Con Chrome a la vista, para ver por dónde entra.
     threading.Thread(target=_correr, args=(pedido, cliente), daemon=True).start()
 
 

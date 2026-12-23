@@ -261,6 +261,11 @@ def _padron(hoja: Page, pedido: Pedido) -> None:
     if esperar_alguno(hoja, pedido, hoja.get_by_text("Datos del Contribuyente").first) is None or not hoja.locator("#Jurisdicciones").count():
         raise FalloBot("SIFERE Web no mostró los datos del padrón.")
     pedido.padron = leer_padron(hoja.evaluate(_FILAS_PADRON))
+    abrir = hoja.locator("#mostrarJurisdicciones")
+    if pedido.visible and abrir.is_visible():
+        # Para quien está mirando: la tabla viene cerrada.
+        abrir.click()
+        hoja.wait_for_timeout(3000)
 
 
 def _sircar(hoja: Page, pedido: Pedido) -> None:
