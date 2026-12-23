@@ -30,6 +30,12 @@ function faltantes(c: Cliente): string[] {
   return falta;
 }
 
+/** Las dos letras del redondel: «M&M COMEX CONSULTING» es MC. */
+const iniciales = (nombre: string) => nombre.split(/\s+/).filter((p) => p.length > 1).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
+
+/** Siempre el mismo color para el mismo cliente. */
+const tono = (nombre: string) => [...nombre].reduce((s, l) => s + l.charCodeAt(0), 0) % 5;
+
 const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
 /** Datos fijos de cada cliente: coeficientes, alícuotas y las claves que usan los bots. */
@@ -40,7 +46,6 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
     <div class="ej-cab-fila">
       <div class="ej-cab-info">
         <h2 class="mf-titulo-pantalla">Clientes</h2>
-        <p class="mf-sub">Los coeficientes y alícuotas se copian a cada liquidación nueva.</p>
       </div>
       <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [attr.aria-expanded]="cargando()" (click)="cargando.set(!cargando())">Cargar desde Excel o texto</button>
       <button type="button" class="mf-btn mf-btn-chico" (click)="elegir(null)">Nuevo cliente</button>
@@ -51,22 +56,25 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
     <div class="lq-clientes">
       <div class="lq-columna">
         <section class="mf-panel" aria-labelledby="t-lista">
-          <div class="mf-panel-titulo"><h2 id="t-lista">Listado</h2><span class="mf-sub">{{ visibles().length }} de {{ clientes().length }}</span></div>
-          <input class="mf-input" type="search" placeholder="Buscar nombre o CUIT…" aria-label="Buscar cliente" [value]="busqueda()" (input)="busqueda.set($any($event.target).value)" />
-          <div class="cl-filtros" role="group" aria-label="Filtrar clientes">
-            @for (f of filtros(); track f.id) {
-              <button type="button" class="cl-filtro" [attr.aria-pressed]="filtro() === f.id" (click)="filtro.set(f.id)">{{ f.texto }} <span>{{ f.cantidad }}</span></button>
-            }
-          </div>
+          <h2 id="t-lista" class="sr-only">Listado</h2>
+          @if (conBuscador()) {
+            <input class="mf-input" type="search" placeholder="Buscar nombre o CUIT…" aria-label="Buscar cliente" [value]="busqueda()" (input)="busqueda.set($any($event.target).value)" />
+            <div class="cl-filtros" role="group" aria-label="Filtrar clientes">
+              @for (f of filtros(); track f.id) {
+                <button type="button" class="cl-filtro" [attr.aria-pressed]="filtro() === f.id" (click)="filtro.set(f.id)">{{ f.texto }} <span>{{ f.cantidad }}</span></button>
+              }
+            </div>
+          }
           <div class="cl-lista">
             @for (c of visibles(); track c.id) {
               <button type="button" class="cl-item" [class.cl-item-elegido]="c.id === elegidoId()" [attr.aria-pressed]="c.id === elegidoId()" (click)="elegir(c)">
-                <strong>{{ c.nombre }}</strong>
-                <span class="cl-item-fila">
+                <span [class]="'cl-avatar cl-tono-' + tono(c.nombre)" aria-hidden="true">{{ iniciales(c.nombre) }}</span>
+                <span class="cl-item-texto">
+                  <strong>{{ c.nombre }}</strong>
                   <span class="mf-ayuda">{{ c.cuit | cuit }}</span>
-                  @if (falta(c).length) { <span class="mf-badge mf-badge-aviso" [title]="'Falta: ' + falta(c).join(', ')">Falta{{ falta(c).length > 1 ? 'n ' + falta(c).length : ' 1' }}</span> }
-                  @else { <span class="mf-badge mf-badge-ok">Completo</span> }
                 </span>
+                @if (falta(c).length) { <span class="mf-badge mf-badge-aviso" [title]="'Falta: ' + falta(c).join(', ')">Falta{{ falta(c).length > 1 ? 'n ' + falta(c).length : ' 1' }}</span> }
+                @else { <span class="cl-completo" role="img" aria-label="Completo" title="Completo">✓</span> }
               </button>
             } @empty {
               <p class="mf-vacio">{{ clientes().length ? 'Ningún cliente coincide.' : 'Todavía no hay clientes. Cargalos desde un Excel o de a uno.' }}</p>
@@ -75,22 +83,26 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
         </section>
 
         <section class="mf-panel cl-xubio" aria-labelledby="t-xubio">
-          <div class="mf-panel-titulo"><h2 id="t-xubio">Xubio del estudio</h2><span class="mf-sub">La misma para todos</span></div>
-          <app-cuenta nombre="Xubio" rotuloUsuario="Correo" [cargada]="xubio().cargada" [usuario]="xubio().usuario" (guardar)="guardarXubio($event)" />
+          <h2 id="t-xubio" class="sr-only">Xubio del estudio</h2>
+          <app-cuenta nombre="Xubio del estudio" rotuloUsuario="Correo" [cargada]="xubio().cargada" [usuario]="xubio().usuario" (guardar)="guardarXubio($event)" />
         </section>
       </div>
 
       <div class="lq-columna">
         <form class="mf-panel mf-panel-acento" (submit)="$event.preventDefault(); guardar()">
-          <div class="mf-panel-titulo">
-            <h2>{{ elegido()?.nombre ?? 'Cliente nuevo' }}</h2>
+          <header class="cl-portada">
+            <span class="cl-avatar cl-avatar-grande" aria-hidden="true">{{ iniciales(datos().nombre) || '+' }}</span>
+            <div class="cl-portada-texto">
+              <h2>{{ datos().nombre || 'Cliente nuevo' }}</h2>
+              <p>{{ datos().cuit ? (datos().cuit | cuit) : 'Completá los datos y guardá' }}</p>
+            </div>
             @if (elegido(); as c) {
-              @if (falta(c).length) { <span class="mf-sub">Falta: {{ falta(c).join(', ') }}</span> } @else { <span class="mf-badge mf-badge-ok">Completo</span> }
+              <span class="cl-estado" [class.cl-estado-falta]="falta(c).length" [title]="falta(c).length ? 'Falta: ' + falta(c).join(', ') : ''">{{ falta(c).length ? 'Falta ' + falta(c).join(' y ') : '✓ Completo' }}</span>
             }
-          </div>
-          <div class="lq-dos">
+          </header>
+          <div class="cl-datos">
             <label class="mf-campo">
-              <span>Nombre (igual que en Xubio)</span>
+              <span title="Tiene que ser igual que en Xubio">Nombre en Xubio</span>
               <input class="mf-input" type="text" maxlength="120" [value]="datos().nombre" (input)="cambiar({ nombre: $any($event.target).value })" />
             </label>
             <label class="mf-campo">
@@ -103,40 +115,40 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
                 <option value="ri">Resp. Inscripto</option><option value="mono">Monotributista</option>
               </select>
             </label>
-            <label class="mf-check cl-sirtac" title="Retenciones de tarjetas de crédito y débito, en SIFERE: Deducciones, SIRTAC">
+            <label class="mf-check cl-sirtac" title="Retenciones de tarjetas de crédito y débito: el Excel suma la hoja «Sirtac»">
               <input type="checkbox" [checked]="!!datos().sirtac" (change)="cambiar({ sirtac: $any($event.target).checked })" />
-              <span>Tiene SIRTAC<small class="mf-tenue block">Retenciones de tarjetas: el Excel suma la hoja «Sirtac»</small></span>
+              <span>Tiene SIRTAC</span>
             </label>
           </div>
 
           <div class="cl-reparto-cab">
-            <h3>Jurisdicciones</h3>
+            <h3>Reparto por jurisdicción</h3>
             <span class="mf-badge" [class.mf-badge-ok]="reparte()" [class.mf-badge-aviso]="!reparte()">
-              {{ suma() === 1 ? 'Los coeficientes suman 1' : reparte() ? 'Todas nuevas: sin coeficientes' : 'Suman ' + (suma() | importe: 6) + ': tienen que sumar 1' }}
+              {{ suma() === 1 ? '✓ Los coeficientes suman 1' : reparte() ? 'Todas nuevas: sin coeficientes' : 'Suman ' + (suma() | importe: 6) + ': tienen que sumar 1' }}
             </span>
           </div>
           <div class="cl-reparto" aria-hidden="true">
             @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
-              <span [class]="'cl-tono-' + (i % 5)" [style.width.%]="(j.coeficiente / mayor()) * 100"></span>
+              <span [class]="'cl-tono-' + (i % 5)" [style.width.%]="(j.coeficiente / mayor()) * 100">@if (j.coeficiente / mayor() > 0.14) { {{ nombre(j.codigo) }} {{ j.coeficiente * 100 | importe }} % }</span>
             }
           </div>
-          <table class="mf-tabla lq-jurisdicciones">
-            <thead><tr><th>Jurisdicción</th><th class="num">Coeficiente</th><th class="num">Alícuota %</th><th><span class="sr-only">Quitar</span></th></tr></thead>
+          <table class="mf-tabla lq-jurisdicciones cl-tabla">
+            <thead><tr><th>Jurisdicción</th><th class="num">Coeficiente</th><th class="num">Alícuota %</th><th>Variable</th><th><span class="sr-only">Quitar</span></th></tr></thead>
             <tbody>
               @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
                 <tr>
-                  <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong>
+                  <td><span [class]="'cl-codigo cl-tono-' + (i % 5)">{{ j.codigo }}</span> <strong>{{ nombre(j.codigo) }}</strong>
                     @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
-                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }
-                    <label class="lq-nueva" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
-                      <input type="checkbox" [checked]="!!j.variables?.length" (change)="cambiarFila(i, { variables: $any($event.target).checked ? [vacia] : [] })" /> Tiene variable</label></td>
+                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }</td>
                   <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /> }</td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
+                  <td><input type="checkbox" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto" [attr.aria-label]="nombre(j.codigo) + ' tiene variable'"
+                    [checked]="!!j.variables?.length" (change)="cambiarFila(i, { variables: $any($event.target).checked ? [vacia] : [] })" /></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>
-                @if (conDetalle(j)) { <tr class="va-renglon"><td colspan="4"><app-variables [codigo]="j.codigo" [nombre]="nombre(j.codigo)" [variables]="j.variables" (cambio)="cambiarFila(i, { variables: $event })" /></td></tr> }
+                @if (conDetalle(j)) { <tr class="va-renglon"><td colspan="5"><app-variables [codigo]="j.codigo" [nombre]="nombre(j.codigo)" [variables]="j.variables" (cambio)="cambiarFila(i, { variables: $event })" /></td></tr> }
               } @empty {
-                <tr><td colspan="4" class="mf-tenue">Agregá al menos una jurisdicción.</td></tr>
+                <tr><td colspan="5" class="mf-tenue">Agregá al menos una jurisdicción.</td></tr>
               }
             </tbody>
           </table>
@@ -151,7 +163,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
             <span class="flex-1"></span>
             @if (elegidoId()) {
               @if (sinGuardar()) { <span class="cl-ojo">Cambios sin guardar</span> }
-              <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="borrar()">Borrar cliente</button>
+              <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="borrar()">Borrar</button>
             }
             <button type="submit" class="mf-btn mf-btn-chico" [disabled]="!datos().nombre.trim() || !datos().cuit || !sinGuardar()">Guardar</button>
           </div>
@@ -160,10 +172,12 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
         <!-- Con @for y el id, al cambiar de cliente no queda escrita la clave del anterior. -->
         @for (c of elegidos(); track c.id) {
           <section class="mf-panel" aria-labelledby="t-claves">
-            <div class="mf-panel-titulo"><h2 id="t-claves">Claves para los bots</h2><span class="mf-sub">Quedan guardadas en Windows; la página nunca las muestra</span></div>
-            @for (s of sistemas; track s[0]) {
-              <app-cuenta [nombre]="s[1]" [cargada]="c.claves[s[0]].cargada" [usuario]="c.claves[s[0]].usuario" (guardar)="guardarClave(c, s[0], $event)" />
-            }
+            <h2 id="t-claves" class="cl-titulo" title="Quedan guardadas en Windows; la página nunca las muestra">Claves para los bots</h2>
+            <div class="cl-claves">
+              @for (s of sistemasDe(c); track s[0]) {
+                <app-cuenta [nombre]="s[1]" [cargada]="c.claves[s[0]].cargada" [usuario]="c.claves[s[0]].usuario" (guardar)="guardarClave(c, s[0], $event)" />
+              }
+            </div>
           </section>
         }
       </div>
@@ -174,9 +188,16 @@ export class PantallaClientes {
   private readonly api = inject(Api);
   private readonly avisos = inject(Avisos);
   protected readonly sistemas: [Sistema, string][] = [['agip', 'AGIP'], ['arba', 'ARBA'], ['arca', 'ARCA']];
+  /** AGIP es de CABA y ARBA de Buenos Aires: si el cliente no está ahí, no se piden. */
+  protected sistemasDe(c: Cliente): [Sistema, string][] {
+    const esta = (codigo: number) => c.jurisdicciones.some((j) => j.codigo === codigo);
+    return this.sistemas.filter(([s]) => c.claves[s].cargada || s === 'arca' || esta(s === 'agip' ? 901 : 902));
+  }
   protected readonly noDigitos = /\D/g;
   protected readonly nombre = nombreJurisdiccion;
   protected readonly falta = faltantes;
+  protected readonly iniciales = iniciales;
+  protected readonly tono = tono;
   protected readonly clientes = signal<Cliente[]>([]);
   protected readonly xubio = signal<Cuenta>({ usuario: '', cargada: false });
   protected readonly cargando = signal(false);
@@ -202,7 +223,10 @@ export class PantallaClientes {
       { id: 'faltantes', texto: 'Incompletos', cantidad: todos - completos },
     ];
   });
+  /** Con pocos clientes se ven todos: no hace falta buscar ni filtrar. */
+  protected readonly conBuscador = computed(() => this.clientes().length > 6);
   protected readonly visibles = computed(() => {
+    if (!this.conBuscador()) return this.clientes();
     const buscado = plano(this.busqueda().trim());
     const digitos = /^[\d-]+$/.test(buscado) ? buscado.replace(/-/g, '') : '';
     return this.clientes().filter((c) =>

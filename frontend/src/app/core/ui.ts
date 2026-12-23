@@ -191,21 +191,27 @@ export class Zona {
   }
 }
 
-/** Usuario y clave de un sitio. La clave guardada nunca vuelve del programa. */
+/** Usuario y clave de un sitio, en un renglón; los campos se abren para cargarla o cambiarla. La clave guardada nunca vuelve del programa. */
 @Component({
   selector: 'app-cuenta',
   template: `
-    <form class="lq-cuenta" (submit)="$event.preventDefault(); enviar()">
-      <div class="lq-cuenta-nombre">
-        <strong>{{ nombre() }}</strong>
-        <span class="mf-badge" [class.mf-badge-ok]="cargada()">{{ cargada() ? 'Cargada' : 'Sin cargar' }}</span>
-      </div>
-      <input class="mf-input" type="text" autocomplete="off" [placeholder]="rotuloUsuario()" [attr.aria-label]="nombre() + ': ' + rotuloUsuario()"
-        [value]="usuario()" (input)="usuario.set($any($event.target).value)" />
-      <input class="mf-input" type="password" autocomplete="new-password" [placeholder]="cargada() ? 'Clave nueva' : 'Clave'" [attr.aria-label]="nombre() + ': clave'"
-        [value]="clave()" (input)="clave.set($any($event.target).value)" />
-      <button type="submit" class="mf-btn mf-btn-suave mf-btn-chico" [disabled]="!usuario().trim() || !clave()">Guardar</button>
-    </form>
+    <div class="cu-fila">
+      <span class="cu-icono" [class.cu-icono-ok]="cargada()" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4.5" /><path d="M11.3 11.7 20 3m-4 4 3 3m-6 0 2 2" /></svg>
+      </span>
+      <span class="cu-texto"><strong>{{ nombre() }}</strong>
+        @if (cargada()) { <span class="cu-usuario" [title]="'Clave cargada: ' + usuario()">✓ {{ usuario() }}</span> } @else { <span class="cu-falta">Sin cargar</span> }</span>
+      <button type="button" class="mf-btn-link" [attr.aria-expanded]="abierta()" [attr.aria-label]="(abierta() ? 'Cerrar ' : cargada() ? 'Cambiar ' : 'Cargar ') + nombre()" (click)="abierta.set(!abierta())">{{ abierta() ? 'Cerrar' : cargada() ? 'Cambiar' : 'Cargar' }}</button>
+    </div>
+    @if (abierta()) {
+      <form class="cu-form" (submit)="$event.preventDefault(); enviar()">
+        <input class="mf-input" type="text" autocomplete="off" [placeholder]="rotuloUsuario()" [attr.aria-label]="nombre() + ': ' + rotuloUsuario()"
+          [value]="usuario()" (input)="usuario.set($any($event.target).value)" />
+        <input class="mf-input" type="password" autocomplete="new-password" [placeholder]="cargada() ? 'Clave nueva' : 'Clave'" [attr.aria-label]="nombre() + ': clave'"
+          [value]="clave()" (input)="clave.set($any($event.target).value)" />
+        <button type="submit" class="mf-btn mf-btn-suave mf-btn-chico" [disabled]="!usuario().trim() || !clave()">Guardar</button>
+      </form>
+    }
   `,
 })
 export class CampoCuenta {
@@ -215,9 +221,11 @@ export class CampoCuenta {
   readonly usuario = model('');
   readonly guardar = output<{ usuario: string; clave: string }>();
   protected readonly clave = signal('');
+  protected readonly abierta = signal(false);
 
   protected enviar(): void {
     this.guardar.emit({ usuario: this.usuario().trim(), clave: this.clave() });
     this.clave.set('');
+    this.abierta.set(false);
   }
 }
