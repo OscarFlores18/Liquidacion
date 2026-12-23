@@ -243,7 +243,8 @@ def bajar_cuentas(pedido: Pedido, clientes: list[dict], al_terminar) -> None:
 def bajar_ventas(pedido: Pedido, clientes: list[dict], al_terminar, al_traer_cuentas=None) -> None:
     """Entra una vez y baja el Libro IVA Ventas del mes de cada cliente. Solo consulta.
 
-    `al_terminar(id, nombre, datos | None, error)`: sin datos y sin error es que no hubo ventas.
+    `al_terminar(id, nombre, datos | None, error, provincias)`: sin datos y sin error es que no hubo ventas.
+    Si el cliente tiene una jurisdicción nueva también baja Ventas por Provincia.
     Con `al_traer_cuentas(id, cuentas)`, de paso trae el plan de cuentas de la empresa, para el asiento.
     """
     with navegador(pedido) as page:
@@ -259,7 +260,11 @@ def bajar_ventas(pedido: Pedido, clientes: list[dict], al_terminar, al_traer_cue
                 xubio._libro(page, pedido, "Ventas")
                 if pedido.bajados:
                     nombre, datos = pedido.bajados[-1]
-                    al_terminar(c["id"], nombre, datos, "")
+                    if c.get("nuevas"):
+                        xubio._ventas_por_provincia(page, pedido)
+                        al_terminar(c["id"], nombre, datos, "", pedido.bajados[-1])
+                    else:
+                        al_terminar(c["id"], nombre, datos, "")
                 else:
                     al_terminar(c["id"], "", None, "")
                 if al_traer_cuentas:

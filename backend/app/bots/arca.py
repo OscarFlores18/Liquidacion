@@ -1,13 +1,14 @@
-"""ARCA: Mis Retenciones (IVA) y, en SIFERE Web, las recaudaciones de SIRCREB y SIRTAC."""
+"""ARCA: Mis Retenciones (IVA) y, en SIFERE Web, las recaudaciones de SIRCREB y SIRTAC, lo de SIRCAR y las jurisdicciones del padrón."""
 
 from __future__ import annotations
 
 import re
 import time
+from urllib.parse import urljoin
 
 from playwright.sync_api import Error, Page
 
-from ..lectores import numero
+from ..lectores import fecha, numero
 from ..periodos import mes_anterior
 from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, a_https, mostrar_ventana, caida, contenido, elegir_cuit, esperar_alguno, esperar_red, ir, navegador
 
@@ -243,7 +244,61 @@ def _saldos(hoja: Page, pedido: Pedido) -> None:
         pedido.ddjj[codigo] = leer_ddjj(hoja.evaluate(_FILAS_DDJJ)) if cual == 0 else {}
 
 
-def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False) -> None:
+_FILAS_PADRON = r"""() => [...document.querySelectorAll('#Jurisdicciones tbody tr')].map((f) => [...f.cells].map((c) => c.textContent.trim()))"""
+
+
+def leer_padron(filas: list[list[str]]) -> dict[int, tuple[str | None, str | None]]:
+    """«921 - Santa Fe», fecha de inicio y de cese: {921: ("2026-11-01", None)}."""
+    return {int(f[0][:3]): (fecha(f[1]), fecha(f[2])) for f in filas if len(f) >= 3 and re.match(r"9[0-2]\d\b", f[0])}
+
+
+def _padron(hoja: Page, pedido: Pedido) -> None:
+    """En qué jurisdicciones está dado de alta el cliente, según el Padrón Web. Solo consulta."""
+    pedido.paso("Consultando las jurisdicciones del Padrón Web")
+    hoja.goto(urljoin(hoja.url, "pwContribuyente.do?method=detalle"), timeout=60000)
+    _seguir(hoja, pedido)
+    # La tabla está en la página aunque la sección venga cerrada.
+    if esperar_alguno(hoja, pedido, hoja.get_by_text("Datos del Contribuyente").first) is None or not hoja.locator("#Jurisdicciones").count():
+        raise FalloBot("SIFERE Web no mostró los datos del padrón.")
+    pedido.padron = leer_padron(hoja.evaluate(_FILAS_PADRON))
+
+
+def _sircar(hoja: Page, pedido: Pedido) -> None:
+    """Retenciones y percepciones de las demás provincias (903 a 923), de a una. Solo consulta."""
+    desde, hasta = f"{pedido.periodo}-01", f"{pedido.periodo}-31"
+    vigentes = {c for c, (alta, cese) in pedido.padron.items() if alta and alta <= hasta and not (cese and cese < desde)}
+    codigos = sorted(c for c in vigentes | set(pedido.jurisdicciones) if 903 <= c <= 923)
+    for clase, metodo, que in (("sircar_per", "percepcion", "percepciones"), ("sircar_ret", "retencion", "retenciones")):
+        hubo = False
+        for codigo in codigos:
+            pedido.paso(f"SIRCAR: consultando {que} de la jurisdicción {codigo}")
+            hoja.goto(urljoin(hoja.url, f"srcRetencion.do?method={metodo}In"), timeout=60000)
+            _seguir(hoja, pedido)
+            if esperar_alguno(hoja, pedido, hoja.locator("select[name=juris]")) is None:
+                raise FalloBot("SIFERE Web no mostró la consulta de SIRCAR. Puede estar lento: probá de nuevo.")
+            hoja.select_option("select[name=juris]", str(codigo))
+            for lado in ("Desde", "Hasta"):
+                hoja.select_option(f"select[name=mes{lado}]", pedido.mes)
+                hoja.select_option(f"select[name=anio{lado}]", pedido.anio)
+            hoja.click('input[type="submit"][value="Buscar"]')
+            _seguir(hoja, pedido)
+            nada = hoja.get_by_text(re.compile(r"no se encontr", re.I)).first
+            planilla = hoja.locator('a[href*="printXls"]').first
+            # Se mira primero si no hay nada: el botón de Excel está en los dos casos.
+            if esperar_alguno(hoja, pedido, nada, planilla) is None:
+                raise FalloBot(f"SIRCAR no terminó de mostrar las {que} de la jurisdicción {codigo}. Probá de nuevo.")
+            if nada.count():
+                continue
+            hubo = True
+            with hoja.expect_download(timeout=60000) as descarga:
+                planilla.click()
+            nombre, datos = contenido(descarga.value)
+            pedido.bajado(f"SIRCAR {que} {codigo} - {nombre}", datos, f"SIRCAR, {que} de {codigo}")
+        if codigos and not hubo:
+            pedido.sin_datos.add(clase)
+
+
+def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False, solo_padron: bool = False) -> None:
     pedido.paso("Abriendo SIFERE Web")
     for intento in (1, 2, 3):
         hoja = _servicio(page, "Sifere web - consultas")
@@ -266,6 +321,8 @@ def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False) -> None:
         cual = esperar_alguno(hoja, pedido, menu)
     if cual is None:
         raise FalloBot("SIFERE Web no terminó de abrir: no apareció el menú «Deducciones». Puede estar lento o pedir algo en pantalla.")
+    if solo_padron:
+        return _padron(hoja, pedido)
     pedido.intentar("Saldos a favor del mes anterior", hoja, lambda: _saldos(hoja, pedido))
     if solo_saldos:
         return
@@ -275,6 +332,8 @@ def _sifere_web(page: Page, pedido: Pedido, solo_saldos: bool = False) -> None:
     sitios = [("SIRCREB", "srbPadron.do?method=buscarIn")] + ([("SIRTAC", "srtPadron.do?method=buscarIn")] if pedido.sirtac else [])
     for ente, href in sitios:
         pedido.intentar(ente, hoja, lambda e=ente, h=href: _sifere(hoja, pedido, e, h, pdf))
+    pedido.intentar("Padrón Web", hoja, lambda: _padron(hoja, pedido))
+    pedido.intentar("SIRCAR", hoja, lambda: _sircar(hoja, pedido))
 
 
 def bajar(pedido: Pedido) -> None:
@@ -291,3 +350,10 @@ def bajar_saldos(pedido: Pedido) -> None:
     with navegador(pedido) as page:
         _entrar(page, pedido)
         _sifere_web(page, pedido, solo_saldos=True)
+
+
+def bajar_padron(pedido: Pedido) -> None:
+    """Solo en qué jurisdicciones está dado de alta. No baja ni cambia nada."""
+    with navegador(pedido) as page:
+        _entrar(page, pedido)
+        _sifere_web(page, pedido, solo_padron=True)

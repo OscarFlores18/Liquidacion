@@ -13,7 +13,7 @@ from urllib.parse import urljoin
 
 from playwright.sync_api import Page
 
-from .comun import ESPERA_PERSONA_MS, FalloBot, Pedido, contenido, ir, mostrar_ventana, navegador
+from .comun import ESPERA_PERSONA_MS, Cancelado, FalloBot, Pedido, contenido, ir, mostrar_ventana, navegador
 
 INGRESO = (
     "https://connect.visma.com/?returnUrl=%2Fconnect%2Fauthorize%2Fcallback%3Fredirect_uri%3Dhttps%253A%252F%252Fxubio.com"
@@ -126,6 +126,18 @@ def _esperar_pantalla(page: Page, pedido: Pedido, pantalla, que: str) -> None:
     raise FalloBot(f"Xubio no abrió {que} en 30 segundos.")
 
 
+# Toca la primera opción del filtro que no está como tiene que estar: marcada solo «default».
+_TOCAR_OPCION = """opciones => {
+    for (const o of opciones) {
+        if (!o.getClientRects().length) continue;  // Xubio deja copias escondidas de lo elegido.
+        const texto = o.innerText.trim();
+        if (!texto || texto.includes("Buscar") || texto.includes("Seleccionar todos")) continue;
+        if ((texto === "default") !== (o.getAttribute("aria-selected") === "true")) { o.click(); return true; }
+    }
+    return false;
+}"""
+
+
 def _libro(page: Page, pedido: Pedido, libro: str) -> None:
     pedido.paso(f"Abriendo el Libro IVA {libro}")
     _menu(page, f"/NXV/impuestos/libro-iva-{libro.lower()}")
@@ -138,20 +150,29 @@ def _libro(page: Page, pedido: Pedido, libro: str) -> None:
     try:
         # Solo la opción «default» del filtro, como en el bot original.
         marco.locator("mat-select[formcontrolname='selectorControl']").click(timeout=5000)
-        page.wait_for_timeout(800)
         opciones = marco.locator("mat-option")
-        for i in range(opciones.count()):
-            opcion = opciones.nth(i)
-            texto = opcion.inner_text().strip()
-            if not texto or "Buscar" in texto or "Seleccionar todos" in texto:
-                continue
-            if (texto == "default") != (opcion.get_attribute("aria-selected") == "true"):
-                opcion.evaluate("n => n.click()")
-                page.wait_for_timeout(200)
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(400)
+        opciones.first.wait_for(timeout=5000)
+        page.wait_for_timeout(800)
+        # De a una y mirando la lista de nuevo: con varios circuitos, Xubio la rearma en cada toque.
+        for _ in range(20):
+            if not opciones.evaluate_all(_TOCAR_OPCION):
+                break
+            page.wait_for_timeout(300)
+        else:
+            raise FalloBot("El filtro no quedó en «default».")
+    except Cancelado:
+        raise
     except Exception:
         pedido.paso(f"Libro {libro}: no se pudo ajustar el filtro «default», revisá el resultado")
+    # Abierta, la lista tapa el botón «Aplicar».
+    fondo = marco.locator(".cdk-overlay-backdrop")
+    for _ in range(5):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+        if not fondo.count():
+            break
+        fondo.last.evaluate("n => n.click()")
+        page.wait_for_timeout(400)
     try:
         marco.locator("mat-checkbox input[type='checkbox']").first.uncheck(force=True, timeout=2000)
     except Exception:
@@ -177,7 +198,24 @@ def _libro(page: Page, pedido: Pedido, libro: str) -> None:
 
 def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> None:
     pedido.paso("Abriendo Retenciones y Percepciones")
-    _menu(page, "/NXV/impuestos/retenciones-y-percepciones")
+    nombre, datos = _informe(page, pedido, "/NXV/impuestos/retenciones-y-percepciones", "Retenciones y Percepciones")
+    pedido.bajado(f"Xubio - {nombre}", datos, "informe de retenciones y percepciones")
+
+
+def _ventas_por_provincia(page: Page, pedido: Pedido) -> None:
+    """A qué provincia va cada venta: de ahí sale la base de una jurisdicción nueva."""
+    if "ventas" in pedido.sin_datos:
+        pedido.sin_datos.add("ventas_provincia")
+        return
+    pedido.paso("Abriendo Ventas por Provincia")
+    nombre, datos = _informe(page, pedido, "/NXV/impuestos/ventas-por-provincia", "Ventas por Provincia")
+    pedido.bajado(f"Xubio - Ventas por Provincia - {nombre}", datos, "Ventas por Provincia")
+
+
+def _informe(page: Page, pedido: Pedido, href: str, que: str) -> tuple[str, bytes]:
+    """Los informes que piden las fechas en un cartel y se exportan desde «Acciones»."""
+    _menu(page, href)
+    _esperar_pantalla(page, pedido, page.locator("#FAFWebReportFilterPopupDiv"), que)
     page.locator("#FAFWebReportFilterPopupDiv").wait_for(state="visible", timeout=30000)
     for lado, valor in (("wdg_p_FechaDesde", pedido.desde), ("wdg_p_FechaHasta", pedido.hasta)):
         dia, mes, anio = valor.split("/")
@@ -200,8 +238,7 @@ def _retenciones_y_percepciones(page: Page, pedido: Pedido) -> None:
     page.wait_for_timeout(1000)
     with page.expect_download(timeout=60000) as descarga:
         page.locator('li:has-text("Exportar a Excel")').first.click(force=True)
-    nombre, datos = contenido(descarga.value)
-    pedido.bajado(f"Xubio - {nombre}", datos, "informe de retenciones y percepciones")
+    return contenido(descarga.value)
 
 
 def bajar(pedido: Pedido) -> None:
@@ -209,5 +246,6 @@ def bajar(pedido: Pedido) -> None:
         _entrar(page, pedido)
         _elegir_empresa(page, pedido)
         pedido.intentar("Libro IVA Ventas", page, lambda: _libro(page, pedido, "Ventas"))
+        pedido.intentar("Ventas por Provincia", page, lambda: _ventas_por_provincia(page, pedido))
         pedido.intentar("Libro IVA Compras", page, lambda: _libro(page, pedido, "Compras"))
         pedido.intentar("Retenciones y Percepciones", page, lambda: _retenciones_y_percepciones(page, pedido))

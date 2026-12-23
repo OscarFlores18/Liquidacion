@@ -387,7 +387,10 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
             if alicuota is None:
                 alicuota = ALICUOTA_HABITUAL.get(codigo, 0.0)
                 avisos.append(f"Sin alícuota de {JURISDICCIONES[codigo]}: queda en {_n(alicuota)} %.")
-            filas.append({"codigo": codigo, "coeficiente": j["coeficiente"], "alicuota": alicuota})
+            # Una jurisdicción nueva sigue siéndolo hasta que el archivo le traiga un coeficiente.
+            sigue = anteriores.get(codigo, {}).get("nueva") and not j["coeficiente"]
+            filas.append({"codigo": codigo, "coeficiente": j["coeficiente"], "alicuota": alicuota}
+                         | ({k: anteriores[codigo].get(k) for k in ("nueva", "alta")} if sigue else {}))
     else:
         base = anteriores or {c: {"codigo": c, "coeficiente": 0.0, "alicuota": a} for c, a in ALICUOTA_HABITUAL.items()}
         filas = [{**j, **{k: v for k, v in traido["jurisdicciones"].get(c, {}).items() if k == "alicuota"}} for c, j in sorted(base.items())]

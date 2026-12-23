@@ -59,6 +59,8 @@ class Pedido:
     problemas: list[str] = field(default_factory=list)
     # DDJJ de IIBB presentadas: {901: {"202609": saldo a favor}}. Negativo si dio a pagar.
     ddjj: dict[int, dict[str, float]] = field(default_factory=dict)
+    # Lo que dice el Padrón Web: {921: (alta, cese)}, con fechas ISO.
+    padron: dict[int, tuple[str | None, str | None]] = field(default_factory=dict)
     ultimo_paso: str = ""
     captura: bytes | None = None
     # Por dónde pasó la pestaña que no abrió; sin los parámetros, que llevan el pase de ingreso.

@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, CuentasAsiento, BotSifere, Deducciones, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
+import { Cliente, Clientes, CuentasAsiento, BotPadron, BotSifere, Deducciones, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
@@ -59,6 +59,11 @@ export class Api {
     this.pedir(this.http.post<Descarga>(`/api/liquidaciones/${id}/descargar`, { sitios }));
   descarga = () => this.pedir(this.http.get<Descarga>('/api/descarga'));
   captura = (sitio: string) => this.pedir(this.http.get(`/api/descarga/captura/${sitio}`, { responseType: 'blob' }));
+  buscarJurisdicciones = (cliente_id: string, periodo?: string) => this.pedir(this.http.post<BotPadron>('/api/padron', { cliente_id, periodo }));
+  padron = () => this.pedir(this.http.get<BotPadron>('/api/padron'));
+  cancelarPadron = () => this.pedir(this.http.post<BotPadron>('/api/padron/cancelar', {}));
+  fotoPadron = () => this.pedir(this.http.get('/api/padron/foto', { responseType: 'blob' }));
+  aplicarPadron = (id: string) => this.pedir(this.http.post<Liquidacion>(`/api/liquidaciones/${id}/padron`, {}));
   cancelarDescarga = () => this.pedir(this.http.post<Descarga>('/api/descarga/cancelar', {}));
 
   clientes = () => this.pedir(this.http.get<Clientes>('/api/clientes'));

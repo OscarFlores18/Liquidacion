@@ -2,9 +2,10 @@ import { Component, DestroyRef, ElementRef, computed, effect, inject, input, sig
 import { RouterLink } from '@angular/router';
 import { Api } from './core/api';
 import { CuitPipe, FechaPipe, ImportePipe, PeriodoPipe, escribirNumero } from './core/formato';
-import { Asiento, Descarga, JURISDICCIONES, Jurisdiccion, Liquidacion, Manual } from './core/modelos';
+import { ArchivoClase, Asiento, Descarga, JURISDICCIONES, Jurisdiccion, Liquidacion, Manual } from './core/modelos';
 import { Avisos, CampoImporte, Zona, guardarComo } from './core/ui';
 import { Avance } from './avance';
+import { BuscarJurisdicciones } from './buscar-jurisdicciones';
 import { Comparador } from './comparador';
 import { Papel } from './papel';
 import { Visor } from './visor';
@@ -13,24 +14,24 @@ type Paso = 'archivos' | 'revision' | 'calculo' | 'excel';
 
 /** De dónde sale cada archivo. La clave es también la del bot que lo puede bajar. */
 const FUENTES = [
-  { clave: 'xubio', nombre: 'Xubio', clases: ['ventas', 'compras', 'xubio_retper'] },
-  { clave: 'arca', nombre: 'ARCA y SIFERE', clases: ['arca', 'arca_sire', 'sircreb', 'sirtac'] },
+  { clave: 'xubio', nombre: 'Xubio', clases: ['ventas', 'compras', 'ventas_provincia', 'xubio_retper'] },
+  { clave: 'arca', nombre: 'ARCA y SIFERE', clases: ['arca', 'arca_sire', 'sircreb', 'sirtac', 'sircar_per', 'sircar_ret'] },
   { clave: 'agip', nombre: 'AGIP', clases: ['agip_per', 'agip_ret'] },
   { clave: 'arba', nombre: 'ARBA', clases: ['arba_per', 'arba_ret', 'arba_banc', 'arba_tarj'] },
 ];
 
 /** Cómo conseguir cada cosa sin el bot. */
 const A_MANO: Record<string, string> = {
-  xubio: 'En Xubio, elegí la empresa y entrá a Impuestos: Libro IVA Ventas, Libro IVA Compras, y Retenciones y Percepciones. Poné las fechas del mes y exportá cada uno a Excel.',
+  xubio: 'En Xubio, elegí la empresa y entrá a Impuestos: Libro IVA Ventas, Libro IVA Compras, Ventas por Provincia (si hay una jurisdicción nueva), y Retenciones y Percepciones. Poné las fechas del mes y exportá cada uno a Excel.',
   agip: 'En AGIP, entrá con Clave Ciudad, elegí el CUIT del cliente y abrí «Gestion-AR Agtes. de Recaudacion». Poné el mes, buscá y descargá el Excel de Retenciones y el de Percepciones.',
   arba: 'En ARBA, entrá a Ingresos Brutos → Deducciones informadas por los Agentes de Recaudación → Deducciones → Descarga para Importar. Poné año y mes y bajá el ZIP.',
-  arca: 'En ARCA, abrí «Mis Retenciones», elegí el CUIT del cliente y consultá el impuesto 767 y el 216 con las fechas del mes; exportá a Excel. SIRCREB y SIRTAC están en «Sifere Web - Consultas», en Deducciones; el saldo a favor del mes anterior, en SIFERE, Resumen de DDJJs y Pagos.',
+  arca: 'En ARCA, abrí «Mis Retenciones», elegí el CUIT del cliente y consultá el impuesto 767 y el 216 con las fechas del mes; exportá a Excel. SIRCREB, SIRTAC y SIRCAR (las demás provincias, de a una) están en «Sifere Web - Consultas», en Deducciones; el saldo a favor del mes anterior, en SIFERE, Resumen de DDJJs y Pagos.',
 };
 
 /** Una liquidación, en orden: los archivos, la revisión, el cálculo y el Excel. Sin los archivos no se sigue. */
 @Component({
   selector: 'app-liquidacion',
-  imports: [Avance, CampoImporte, Comparador, CuitPipe, FechaPipe, ImportePipe, Papel, PeriodoPipe, RouterLink, Visor, Zona],
+  imports: [Avance, BuscarJurisdicciones, CampoImporte, Comparador, CuitPipe, FechaPipe, ImportePipe, Papel, PeriodoPipe, RouterLink, Visor, Zona],
   templateUrl: './liquidacion.html',
 })
 export class PantallaLiquidacion {
@@ -70,7 +71,7 @@ export class PantallaLiquidacion {
       const propio = d?.registro.filter((x) => bot && x.texto.startsWith(bot.nombre + ': ')).at(-1)?.texto.split(': ').slice(1).join(': ');
       // Si el bot falló, lo que quedó cargado de antes no es de esta corrida: no se muestra como recién bajado.
       const fallo = !!bot?.problemas.length && bot.estado !== 'procesando' && !!bot.desde;
-      const archivos = this.liq()!.archivos.filter((a) => f.clases.includes(a.clase))
+      const archivos = this.liq()!.archivos.filter((a) => f.clases.includes(a.clase) && this.corresponde(a))
         .map((a) => ({ ...a, viejo: fallo && !!a.cargado && a.cargado.cargado < bot!.desde }));
       return { ...f, bot, avance: propio ?? 'Arrancando…', archivos };
     });
@@ -80,12 +81,15 @@ export class PantallaLiquidacion {
     const faltan = this.faltan().map((a) => a.clase);
     // Con SIRTAC, si no está, también lo busca el bot de ARCA.
     if (this.liq()?.sirtac && !this.liq()!.archivos.some((a) => a.clase === 'sirtac' && a.cargado)) faltan.push('sirtac');
+    if (this.usaSircar() && !this.liq()!.archivos.some((a) => a.clase.startsWith('sircar') && a.cargado)) faltan.push('sircar_per');
     const con = FUENTES.filter((f) => f.clases.some((c) => faltan.includes(c)));
     const sitios = con.map((f) => f.clave);
     // El bot de ARCA ya pasa por SIFERE: solo se manda aparte si no hace falta nada más de ahí.
     if (!this.liq()?.sifere && !sitios.includes('arca')) sitios.push('sifere');
     return sitios.length ? sitios : FUENTES.map((f) => f.clave);
   });
+  /** Tiene alguna provincia de las que informa SIRCAR (todas menos CABA, Buenos Aires y Tucumán). */
+  protected readonly usaSircar = computed(() => !!this.liq()?.jurisdicciones.some((j) => j.codigo > 902 && j.codigo < 924));
   protected readonly pendientes = computed(() => this.r()?.controles.filter((c) => c.nivel !== 'ok') ?? []);
   /** La consulta de los saldos en SIFERE, si se pidió sola. */
   protected readonly consulta = computed(() => this.descargaPropia()?.sitios.find((s) => s.clave === 'sifere'));
@@ -143,8 +147,27 @@ export class PantallaLiquidacion {
     const codigo = Number(campo.value);
     campo.value = '';
     if (!codigo) return;
-    const filas = [...this.liq()!.jurisdicciones, { codigo, coeficiente: 0, alicuota: 0, ajuste_base: 0, saldo_anterior: 0 }];
+    // Si las demás ya se reparten todo, la que se agrega es una que recién se abre.
+    const nueva = this.r()?.iibb.total.coeficiente === 1;
+    const filas = [...this.liq()!.jurisdicciones, { codigo, coeficiente: 0, alicuota: 0, nueva, ajuste_base: 0, saldo_anterior: 0 }];
     this.cambiar({ jurisdicciones: filas.sort((a, b) => a.codigo - b.codigo) });
+  }
+
+  /** Las que encontró el bot en el padrón: se agregan acá y en la ficha del cliente. */
+  protected aplicarPadron(): Promise<void> {
+    return this.hacer(async () => this.liq.set(await this.api.aplicarPadron(this.id())));
+  }
+
+  protected marcarNueva(codigo: number, nueva: boolean): void {
+    this.cambiarFila(codigo, nueva ? { nueva, coeficiente: 0 } : { nueva, alta: null });
+  }
+
+  /** Lo que este cliente no usa no se muestra, salvo que ya tenga algo cargado. */
+  private corresponde(a: ArchivoClase): boolean {
+    if (a.cargado?.cantidad || this.r()?.faltan.includes(a.clase)) return true;
+    if (a.clase === 'sirtac') return !!this.liq()!.sirtac;
+    if (a.clase === 'ventas_provincia') return this.liq()!.jurisdicciones.some((j) => j.nueva);
+    return !a.clase.startsWith('sircar') || this.usaSircar();
   }
 
   protected quitarJurisdiccion(codigo: number): void {
@@ -254,7 +277,10 @@ export class PantallaLiquidacion {
         if (d.activa) return this.seguirDescarga();
         await this.traer();
         const mal = d.sitios.filter((s) => s.estado === 'error' || s.estado === 'parcial').map((s) => s.nombre);
-        if (mal.length) this.avisos.error(`Terminó la descarga, con problemas en ${mal.join(', ')}. Está explicado en Archivos.`);
+        if (d.sitios.every((s) => s.clave === 'sifere')) {
+          if (mal.length) this.avisos.error('No se pudo consultar el saldo a favor. Está explicado en Archivos.');
+          else if (d.sitios.every((s) => s.estado === 'ok')) this.avisos.listo(`Saldo a favor del mes anterior: ${this.saldosSifere()}`);
+        } else if (mal.length) this.avisos.error(`Terminó la descarga, con problemas en ${mal.join(', ')}. Está explicado en Archivos.`);
         else this.avisos.listo('Terminó la descarga');
       } catch (e) {
         this.avisos.error(e);

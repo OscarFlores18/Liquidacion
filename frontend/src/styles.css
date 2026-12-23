@@ -1178,6 +1178,64 @@ app-zona {
   font-weight: 700;
 }
 
+.lq-nueva {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-tenue);
+  cursor: pointer;
+}
+
+.lq-nueva:has(input:checked) {
+  color: var(--color-acento-texto);
+  font-weight: 700;
+}
+
+.fu-saldo {
+  margin: 10px 0 4px;
+  font-size: 0.88rem;
+}
+
+.bj {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.mf-scroll + app-buscar-jurisdicciones {
+  display: block;
+  margin-top: 12px;
+}
+
+.bj-estado {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+}
+
+.bj-resultado {
+  flex-basis: 100%;
+  font-size: 0.9rem;
+}
+
+.bj-nueva {
+  color: var(--color-ok-texto);
+}
+
+.lq-provincias {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
 .lq-nota {
   display: block;
   color: var(--color-tenue);

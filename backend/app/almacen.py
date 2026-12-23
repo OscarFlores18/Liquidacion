@@ -204,11 +204,16 @@ def incorporar(liq: dict, nombre: str, lectura, original: str | None = None) -> 
     for libro in ("ventas", "compras"):
         if libro in lectura.clases:
             liq["comprobantes"][libro] = getattr(lectura, libro)
-    liq["movimientos"] = [m for m in liq["movimientos"] if m["clase"] not in lectura.clases] + lectura.movimientos
+    if "ventas_provincia" in lectura.clases:
+        liq["comprobantes"]["provincias"] = lectura.provincias
+    # SIRCAR viene de a una provincia: las que este archivo no trae se dejan.
+    quedan = lambda m: m["clase"] in lectores.SIRCAR and lectura.sircar and m["impuesto"] not in lectura.sircar  # noqa: E731
+    liq["movimientos"] = [m for m in liq["movimientos"] if m["clase"] not in lectura.clases or quedan(m)] + lectura.movimientos
     ahora = datetime.now().isoformat(timespec="seconds")
     liq["archivos"] = [a for a in liq["archivos"] if a["clase"] not in lectura.clases]
     for clase in sorted(lectura.clases):
-        cantidad = len(getattr(lectura, clase)) if clase in ("ventas", "compras") else sum(m["clase"] == clase for m in lectura.movimientos)
+        cantidad = len(getattr(lectura, clase)) if clase in ("ventas", "compras") else len(lectura.provincias) if clase == "ventas_provincia" \
+            else sum(m["clase"] == clase for m in liq["movimientos"])
         liq["archivos"].append({"clase": clase, "nombre": nombre, "cantidad": cantidad, "cargado": ahora, "original": original})
     liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] != nombre] + [{"archivo": nombre, "texto": t} for t in lectura.avisos]
     return liq
@@ -238,6 +243,8 @@ def con_detalle(liq: dict) -> dict:
 def quitar(liq: dict, clase: str) -> dict:
     if clase in ("ventas", "compras"):
         liq["comprobantes"][clase] = []
+    if clase == "ventas_provincia":
+        liq["comprobantes"].pop("provincias", None)
     liq["movimientos"] = [m for m in liq["movimientos"] if m["clase"] != clase]
     liq["archivos"] = [a for a in liq["archivos"] if a["clase"] != clase]
     nombres = {a["nombre"] for a in liq["archivos"]}
@@ -269,6 +276,48 @@ def aplicar_ddjj(liq: dict, ddjj: dict[int, dict[str, float]]) -> tuple[list[str
         hecho.append(f"saldo a favor de {nombre} {calculo.pesos(calculo.dec(saldo))}"
                      + (f" (decía {calculo.pesos(calculo.dec(antes))})" if abs(antes - saldo) > 0.005 else ""))
     return hecho, problemas
+
+
+def faltan_del_padron(jurisdicciones: list[dict], padron: dict[int, tuple[str | None, str | None]], periodo: str) -> tuple[list[dict], list[dict]]:
+    """(nuevas, otras) que figuran en el Padrón Web y no están cargadas. `padron`: {921: (alta, cese)}.
+
+    Nuevas son las que todavía no pasaron por una declaración anual: no tienen coeficiente.
+    """
+    anio, mes = map(int, periodo.split("-"))
+    sin_anual = f"{anio - (mes < 4)}-01-01"  # el CM05 de un año se usa desde abril del siguiente
+    propias = {int(j["codigo"]) for j in jurisdicciones}
+    nuevas, otras = [], []
+    for codigo, (alta, cese) in sorted(padron.items()):
+        if codigo in propias or codigo not in calculo.JURISDICCIONES or not alta or alta[:7] > periodo or cese and cese[:7] < periodo:
+            continue
+        (otras if alta < sin_anual else nuevas).append({"codigo": codigo, "nombre": calculo.nombre_jurisdiccion(codigo), "alta": alta})
+    return nuevas, otras
+
+
+def aplicar_padron(liq: dict, padron: dict[int, tuple[str | None, str | None]]) -> tuple[list[str], list[str]]:
+    """Agrega las nuevas a la liquidación y a la ficha del cliente, para los meses que siguen. De las otras
+    solo se avisa: el coeficiente lo tiene que cargar la persona."""
+    for j in liq["jurisdicciones"]:
+        alta = padron.get(int(j["codigo"]), (None, None))[0]
+        if j.get("nueva") and alta and not j.get("alta"):
+            j["alta"] = alta[:7]
+    dia = lambda iso: f"{iso[8:]}/{iso[5:7]}/{iso[:4]}"  # noqa: E731
+    nuevas, otras = faltan_del_padron(liq["jurisdicciones"], padron, liq["periodo"])
+    agregar = [{"codigo": x["codigo"], "coeficiente": 0.0, "alicuota": 0.0, "nueva": True, "alta": x["alta"][:7]} for x in nuevas]
+    ficha = next((c for c in clientes() if c["id"] == liq["cliente_id"]), None)
+    if ficha:
+        # Si la ficha ya la tiene (con su alícuota), la liquidación toma esa.
+        ya = {j["codigo"]: j for j in ficha["jurisdicciones"]}
+        suyas = [j for j in agregar if j["codigo"] not in ya]
+        agregar = [dict(ya.get(j["codigo"], j)) for j in agregar]
+        if suyas:
+            ficha = {**ficha, "jurisdicciones": sorted(ficha["jurisdicciones"] + suyas, key=lambda j: j["codigo"])}
+            guardar_cliente({k: v for k, v in ficha.items() if k != "id"}, ficha["id"])
+    if agregar:
+        liq["jurisdicciones"] = sorted(liq["jurisdicciones"] + [{**j, "ajuste_base": 0.0, "saldo_anterior": 0.0} for j in agregar], key=lambda j: j["codigo"])
+    return [f"jurisdicción nueva {x['nombre']} (alta {dia(x['alta'])})" + (": falta su alícuota" if not j.get("alicuota") else "") for x, j in zip(nuevas, agregar)], [
+        f"En el padrón de SIFERE el cliente está en {x['nombre']} desde el {dia(x['alta'])} y no está en la liquidación: agregala con su coeficiente en Cálculo, Ingresos Brutos."
+        for x in otras]
 
 
 def aplicar_papel(liq: dict, papel: dict) -> dict:

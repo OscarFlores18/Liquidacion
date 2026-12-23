@@ -55,7 +55,7 @@ def iniciar(tarea: str, periodo: str, ids: list[str]) -> None:
     if tarea not in TAREAS:
         raise ValueError("No se sabe qué hacer.")
     if tarea in ("bajar", "cuentas"):
-        lista = [{"id": c["id"], "nombre": c["nombre"], "cuit": c["cuit"]} for c in almacen.clientes() if c["id"] in ids]
+        lista = [{"id": c["id"], "nombre": c["nombre"], "cuit": c["cuit"], "nuevas": any(j.get("nueva") for j in c["jurisdicciones"])} for c in almacen.clientes() if c["id"] in ids]
         filas = [{"id": c["id"], "cliente": c["nombre"], "importe": 0.0} for c in lista]
     else:
         lista = [b for b in provision.elegidos(periodo, ids) if b["anticipo"] > 0]
@@ -87,7 +87,7 @@ def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
             provision.anotar(pedido.periodo, id_, asiento=ya)
         _marcar(id_, estado=situacion, detalle=detalle, ya=ya, foto=bool(imagen))
 
-    def ventas(id_: str, nombre: str, datos: bytes | None, error: str) -> None:
+    def ventas(id_: str, nombre: str, datos: bytes | None, error: str, provincias: tuple[str, bytes] | None = None) -> None:
         if error:
             provision.anotar(pedido.periodo, id_, error=error)
             return _marcar(id_, estado="error", detalle=error)
@@ -101,7 +101,13 @@ def _correr(tarea: str, pedido: Pedido, lista: list[dict]) -> None:
         comprobantes = lectura.ventas if lectura else []
         if datos:
             provision.guardar_original(pedido.periodo, id_, datos)
-        provision.anotar(pedido.periodo, id_, ventas=comprobantes, archivo=nombre, error="")
+        extra = {}
+        if provincias:
+            try:
+                extra["provincias"] = leer(*provincias).provincias
+            except ArchivoInvalido:
+                pass  # Queda sin las provincias y la pantalla lo avisa.
+        provision.anotar(pedido.periodo, id_, ventas=comprobantes, archivo=nombre, error="", **extra)
         _marcar(id_, estado="ok", detalle=f"{len(comprobantes)} comprobantes de venta." if comprobantes else "No hubo ventas en el mes.")
 
     def traer_cuentas(id_: str, lista_: list[dict], error: str = "") -> None:

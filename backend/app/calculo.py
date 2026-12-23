@@ -7,6 +7,8 @@ Los importes se calculan con Decimal y se redondean a centavos.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -36,7 +38,7 @@ CERO = Decimal("0")
 CENTAVO = Decimal("0.01")
 
 
-TITULOS = {"ventas": "el Libro IVA Ventas", "compras": "el Libro IVA Compras", **{c: t for c, t, _ in ESPERADOS}}
+TITULOS = {"ventas": "el Libro IVA Ventas", "compras": "el Libro IVA Compras", "ventas_provincia": "Ventas por Provincia de Xubio", **{c: t for c, t, _ in ESPERADOS}}
 
 
 def faltantes(liq: dict) -> list[str]:
@@ -44,6 +46,8 @@ def faltantes(liq: dict) -> list[str]:
     cargadas = {a["clase"] for a in liq.get("archivos", [])}
     codigos = {j["codigo"] for j in liq["jurisdicciones"]}
     obligatorios = [c for c in ("ventas", "compras") if c not in cargadas and not liq["comprobantes"][c]]
+    if nuevas(liq) and liq["comprobantes"]["ventas"] and not hay_provincias(liq):
+        obligatorios.append("ventas_provincia")
     return obligatorios + [c for c, _, j in ESPERADOS if c not in cargadas and (j is None or j in codigos)]
 
 
@@ -66,6 +70,68 @@ def _dia(iso: str) -> str:
 
 def nombre_jurisdiccion(codigo: int) -> str:
     return f"{codigo} {JURISDICCIONES.get(codigo, '')}".strip()
+
+
+# --- Jurisdicciones nuevas y ventas por provincia ---------------------------------------
+#
+# Una jurisdicción que se da de alta no tiene coeficiente hasta la declaración anual (CM05, en abril):
+# mientras tanto tributa por todo lo vendido en esa provincia. Eso se saca de la base y el resto
+# se reparte entre las demás con su coeficiente.
+
+
+def _plano(texto) -> str:
+    sin = unicodedata.normalize("NFKD", str(texto or ""))
+    return " ".join("".join(c for c in sin if not unicodedata.combining(c)).lower().split())
+
+
+_PROVINCIAS = {_plano(n): c for c, n in JURISDICCIONES.items()} | {
+    "ciudad autonoma de buenos aires": 901, "ciudad de buenos aires": 901, "capital federal": 901, "provincia de buenos aires": 902}
+
+
+def codigo_provincia(nombre) -> int | None:
+    """«Ciudad Autónoma de Buenos Aires» -> 901. También vale el código delante: «921 - Santa Fe»."""
+    plano = _plano(nombre)
+    if m := re.match(r"(9[0-2]\d)\b", plano):
+        return int(m[1]) if int(m[1]) in JURISDICCIONES else None
+    return 923 if plano.startswith("tierra del fuego") else _PROVINCIAS.get(plano)
+
+
+def clave_comprobante(tipo: str, numero: str) -> str:
+    """El mismo comprobante en el Libro IVA («Factura», «A-00003-00000012») y en Ventas por Provincia
+    («Factura de Venta N° A-00003-00000012»). El tipo va: una factura y una nota de crédito pueden llevar el mismo número."""
+    que = "C" if "credito" in _plano(tipo) else "D" if "debito" in _plano(tipo) else "F"
+    m = re.search(r"([A-Z])?[-\s]*0*(\d+)-0*(\d+)\s*$", str(numero).upper())
+    return f"{que} {m[1] or ''}-{m[2]}-{m[3]}" if m else f"{que} {str(numero).strip().upper()}"
+
+
+def nuevas(liq: dict) -> list[int]:
+    """Las jurisdicciones que todavía no tienen coeficiente."""
+    return [int(j["codigo"]) for j in liq["jurisdicciones"] if j.get("nueva")]
+
+
+def hay_provincias(liq: dict) -> bool:
+    return any(a["clase"] == "ventas_provincia" for a in liq.get("archivos", [])) or bool(liq["comprobantes"].get("provincias")) \
+        or any(v.get("provincia") for v in liq["comprobantes"]["ventas"])
+
+
+def provincias_de_ventas(liq: dict) -> list[str]:
+    """La provincia de cada venta, en el orden del Libro IVA. Vacía si no se sabe."""
+    informadas = {p["clave"]: p["provincia"] for p in liq["comprobantes"].get("provincias", [])}
+    return [v.get("provincia") or informadas.get(clave_comprobante(v["tipo"], v["numero"]), "") for v in liq["comprobantes"]["ventas"]]
+
+
+def importe_de_base(liq: dict, venta: dict) -> Decimal:
+    """Lo que esa venta suma a la base de IIBB: el neto, o el total si es monotributista."""
+    return dec(venta["total"]) if es_monotributista(liq) else sum((dec(venta["neto"].get(a)) for a in ALICUOTAS_IVA), CERO)
+
+
+def ventas_por_provincia(liq: dict) -> dict[str, Decimal]:
+    """Cuánto suma a la base cada provincia, con el nombre de la jurisdicción. «» es lo que no tiene provincia."""
+    total: dict[str, Decimal] = {}
+    for venta, provincia in zip(liq["comprobantes"]["ventas"], provincias_de_ventas(liq)):
+        nombre = JURISDICCIONES.get(codigo_provincia(provincia), provincia)
+        total[nombre] = total.get(nombre, CERO) + importe_de_base(liq, venta)
+    return total
 
 
 # --- Libros IVA -----------------------------------------------------------------
@@ -171,14 +237,18 @@ def _cruce(movimientos: list[dict], impuesto, tipo: str, titulo: str) -> dict | 
 def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     transporte = dec(liq.get("transporte", {}).get("base"))
     alicuota_transporte = dec(liq.get("transporte", {}).get("alicuota"))
+    sin_coeficiente = set(nuevas(liq))
+    por_provincia = ventas_por_provincia(liq) if sin_coeficiente else {}
+    propias = {c: redondear(por_provincia.get(JURISDICCIONES[c], CERO)) for c in sin_coeficiente}
+    general = base - sum(propias.values(), CERO)
     filas = []
     for j in liq["jurisdicciones"]:
         codigo = int(j["codigo"])
-        coeficiente = dec(j.get("coeficiente"))
+        coeficiente = CERO if codigo in propias else dec(j.get("coeficiente"))
         alicuota = dec(j.get("alicuota"))
         # El transporte automotor tributa en CABA con otra alícuota: sale de la base general.
         base_transporte = redondear(transporte * coeficiente) if codigo == 901 else CERO
-        imponible = redondear(base * coeficiente) - base_transporte
+        imponible = propias[codigo] if codigo in propias else redondear(general * coeficiente) - base_transporte
         neto = imponible + dec(j.get("ajuste_base"))
         impuesto = redondear(neto * alicuota / 100) + redondear(base_transporte * alicuota_transporte / 100)
         adicional = redondear(impuesto * ADICIONAL_IMPUESTO.get(codigo, CERO)
@@ -190,7 +260,7 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
         saldo = impuesto + adicional - retenciones - percepciones - recaudaciones - anterior
         a_pagar = max(saldo, CERO)
         filas.append({
-            "codigo": codigo, "nombre": JURISDICCIONES.get(codigo, str(codigo)),
+            "codigo": codigo, "nombre": JURISDICCIONES.get(codigo, str(codigo)), "nueva": codigo in propias,
             "coeficiente": coeficiente, "imponible": imponible, "ajuste_base": dec(j.get("ajuste_base")),
             "base_transporte": base_transporte, "neto": neto, "alicuota": alicuota,
             "impuesto": impuesto, "adicional": adicional, "retenciones": retenciones,
@@ -199,7 +269,11 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
         })
     columnas = ("coeficiente", "imponible", "ajuste_base", "base_transporte", "neto", "impuesto", "adicional",
                 "retenciones", "percepciones", "recaudaciones", "saldo_anterior", "a_pagar", "a_favor")
-    return {"filas": filas, "total": {c: sum((f[c] for f in filas), CERO) for c in columnas}}
+    total = {c: sum((f[c] for f in filas), CERO) for c in columnas}
+    # Si todas son nuevas no hay coeficientes: está bien siempre que no quede nada sin repartir.
+    completo = total["coeficiente"] == 1 or bool(filas) and len(propias) == len(filas) and not general
+    return {"filas": filas, "total": total, "general": general, "reparto_ok": completo,
+            "por_provincia": [{"nombre": n, "importe": v} for n, v in sorted(por_provincia.items(), key=lambda x: -x[1])]}
 
 
 # --- IVA -------------------------------------------------------------------------
@@ -286,6 +360,39 @@ def _asiento_iva(iva: dict, compras: dict) -> dict:
 # --- Controles -------------------------------------------------------------------
 
 
+def _controlar_nuevas(liq: dict, iibb: dict, agregar) -> None:
+    """Lo propio de las jurisdicciones nuevas: que estén las provincias y que el coeficiente no haya salido ya."""
+    propias = [f for f in iibb["filas"] if f["nueva"]]
+    if not propias or not liq["comprobantes"]["ventas"]:
+        return
+    nombres = ", ".join(f["nombre"] for f in propias)
+    if not hay_provincias(liq):
+        return agregar("error", "Falta cargar Ventas por Provincia", f"{nombres}: es nueva y tributa por lo vendido en esa provincia. Sin ese informe la base da cero.",
+                       "Traelo con el bot de Xubio o cargalo en Archivos (Xubio, Impuestos, Ventas por Provincia).")
+    for f in propias:
+        if f["imponible"]:
+            agregar("ok", f"{f['nombre']} es nueva: tributa por sus ventas ({pesos(f['imponible'])}) y el resto se reparte por coeficiente")
+        else:
+            agregar("aviso", f"{f['nombre']} es nueva y no tiene ventas en el mes", "Su base da cero.", "Si le vendió a esa provincia, revisá la provincia del comprobante en Xubio.")
+    sin = [v["numero"] for v, p in zip(liq["comprobantes"]["ventas"], provincias_de_ventas(liq)) if not p]
+    if sin:
+        agregar("aviso", f"Hay {len(sin)} venta(s) sin provincia", ", ".join(sin[:8]) + (f" y {len(sin) - 8} más." if len(sin) > 8 else "."),
+                "Se repartieron por coeficiente. Volvé a traer Ventas por Provincia o completá la provincia en Xubio.")
+    propios = {f["nombre"] for f in iibb["filas"]}
+    otras = [x for x in iibb["por_provincia"] if x["nombre"] and x["nombre"] not in propios and x["importe"]]
+    if otras:
+        agregar("aviso", "Hay ventas en provincias donde el cliente no está", "; ".join(f"{x['nombre']}: {pesos(x['importe'])}" for x in otras[:6]) + ".",
+                "Se repartieron por coeficiente entre las demás. Si está dado de alta en alguna, agregala en Cálculo, Ingresos Brutos.")
+    anio, mes = map(int, liq["periodo"].split("-"))
+    for j in liq["jurisdicciones"]:
+        alta = j.get("alta")
+        # Con el alta se sabe qué abril le toca; sin el alta, se pregunta en abril.
+        if j.get("nueva") and (anio * 12 + mes >= (int(alta[:4]) + 1) * 12 + 4 if alta else mes == 4):
+            agregar("aviso", f"Revisá si {JURISDICCIONES[int(j['codigo'])]} ya tiene coeficiente",
+                    "En abril la declaración anual (CM05) fija los coeficientes de todas las jurisdicciones" + (f" y esta es de {alta[5:7]}/{alta[:4]}." if alta else "."),
+                    "Destildá «Nueva» y cargá los coeficientes nuevos, también en Clientes.")
+
+
 def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces: list[dict]) -> list[dict]:
     salida = []
 
@@ -297,11 +404,15 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
     suma = iibb["total"]["coeficiente"]
     if not iibb["filas"]:
         agregar("error", "No hay jurisdicciones cargadas", "Sin coeficientes no se puede repartir la base de IIBB.", "Agregalas en Cálculo, Ingresos Brutos.")
-    elif suma != 1:
+    elif not iibb["reparto_ok"] and all(f["nueva"] for f in iibb["filas"]):
+        agregar("error", f"Quedan {pesos(iibb['general'])} de ventas sin repartir", "Todas las jurisdicciones son nuevas y hay ventas de otras provincias.",
+                "Agregá en Cálculo, Ingresos Brutos, la jurisdicción que falta, con su coeficiente.")
+    elif not iibb["reparto_ok"]:
         agregar("error", "Los coeficientes no suman 1", f"Suman {str(suma.normalize()).replace('.', ',')}: parte de la base queda sin repartir o se reparte de más.",
                 "Corregilos en Cálculo, Ingresos Brutos.")
-    else:
+    elif suma:
         agregar("ok", "Los coeficientes suman 1")
+    _controlar_nuevas(liq, iibb, agregar)
     sin_alicuota = [f["nombre"] for f in iibb["filas"] if f["neto"] and not f["alicuota"]]
     if sin_alicuota:
         agregar("error", "Falta la alícuota", f"Sin alícuota el impuesto da cero: {', '.join(sin_alicuota)}.", "Cargala en Cálculo, Ingresos Brutos.")
@@ -345,6 +456,9 @@ def _controles(liq: dict, ventas: dict, iibb: dict, asientos: list[dict], cruces
         agregar("aviso", "Falta lo de SIRTAC",
                 "El cliente tiene SIRTAC (retenciones de tarjetas) y no está cargado: la hoja «Sirtac» queda en cero.",
                 "Traelo con el bot de ARCA (SIFERE, Deducciones, SIRTAC) o cargá el PDF en Archivos.")
+    if "sircar_per" not in cargadas and "sircar_ret" not in cargadas and (otras := sorted(c for c in codigos if 903 <= c <= 923)):
+        agregar("aviso", "Falta lo de SIRCAR", f"Ahí están las retenciones y percepciones de {', '.join(JURISDICCIONES[c] for c in otras)}.",
+                "Traelo con el bot de ARCA (SIFERE, Deducciones, SIRCAR) o cargá los Excel en Archivos.")
     if not any(dec(j.get("saldo_anterior")) for j in liq["jurisdicciones"]) \
             and not any(dec(liq.get("iva", {}).get(k)) for k in ("saldo_tecnico", "saldo_libre")):
         agregar("aviso", "Los saldos a favor del mes anterior están en cero",
@@ -421,6 +535,13 @@ CRUCES = [
 ]
 
 
+def _cruces_sircar(liq: dict) -> list[tuple]:
+    """Las demás provincias se comparan con SIRCAR, si está cargado."""
+    cargadas = {a["clase"] for a in liq.get("archivos", [])}
+    return [(int(j["codigo"]), tipo, f"{titulo} {JURISDICCIONES[int(j['codigo'])]} (SIRCAR)") for j in liq["jurisdicciones"] if 903 <= int(j["codigo"]) <= 923
+            for clase, tipo, titulo in (("sircar_per", "percepcion", "Percepciones"), ("sircar_ret", "retencion", "Retenciones")) if clase in cargadas]
+
+
 def es_monotributista(liq: dict) -> bool:
     return liq.get("categoria") == "mono"
 
@@ -436,7 +557,7 @@ def calcular(liq: dict) -> dict:
     asiento_iibb, asiento_iva = _asiento_iibb(iibb), _asiento_iva(iva, compras)
     # Sin el informe de Xubio no hay contra qué cruzar: no se avisa que «falta» todo.
     hay_xubio = any(a["clase"] == "xubio_retper" for a in liq.get("archivos", []))
-    cruces = [c for c in (_cruce(liq["movimientos"], *x) for x in CRUCES) if c] if hay_xubio else []
+    cruces = [c for c in (_cruce(liq["movimientos"], *x) for x in CRUCES + _cruces_sircar(liq)) if c] if hay_xubio else []
     return {
         "base": base, "ventas": ventas, "compras": compras, "iibb": iibb, "iva": iva,
         "asiento_iibb": asiento_iibb, "asiento_iva": asiento_iva, "cruces": cruces,

@@ -21,6 +21,10 @@ def leido(liq: dict, clase: str) -> dict:
             neto, iva = (sum((dec(f[k].get(a)) for a in ALICUOTAS_IVA), CERO) for k in ("neto", "iva"))
             filas.append([f["fecha"], f["tipo"], f["numero"], f["nombre"], f["cuit"], neto, iva, dec(f["no_gravado"]), dec(f["total"])])
         importes = 4
+    elif clase == "ventas_provincia":
+        columnas = ["Fecha", "Documento", "Cliente", "CUIT", "Provincia", "Neto"]
+        filas = [[p["fecha"], p["documento"], p["nombre"], p["cuit"], p["provincia"], dec(p["neto"])] for p in liq["comprobantes"].get("provincias", [])]
+        importes = 1
     else:
         columnas = ["Fecha", "Agente", "CUIT", "Comprobante", "Impuesto", "Tipo", "Importe"]
         tipos = {"percepcion": "Percepción", "retencion": "Retención", "recaudacion": "Recaudación"}

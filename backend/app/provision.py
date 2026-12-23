@@ -107,15 +107,22 @@ def bloque(cliente: dict, periodo: str) -> dict:
         return salida
     liq = almacen.nueva(f"provision_{cliente['id']}_{periodo}", cliente, periodo)
     liq["comprobantes"]["ventas"] = dato["ventas"]
+    if "provincias" in dato:
+        liq["comprobantes"]["provincias"] = dato["provincias"]
+        liq["archivos"] = [{"clase": "ventas_provincia"}]
+    if "ventas_provincia" in calculo.faltantes(liq):
+        # Sin las provincias, la jurisdicción nueva daría cero y las demás se llevarían sus ventas.
+        nuevas = ", ".join(JURISDICCIONES[c] for c in calculo.nuevas(liq))
+        return {**salida, "bajado": "", "error": f"{nuevas} es una jurisdicción nueva: falta Ventas por Provincia. Bajá de nuevo las ventas de Xubio."}
     r = calculo.calcular(liq)
-    filas = [{"codigo": f["codigo"], "coeficiente": float(f["coeficiente"]), "alicuota": float(f["alicuota"]),
+    filas = [{"codigo": f["codigo"], "coeficiente": float(f["coeficiente"]), "alicuota": float(f["alicuota"]), "nueva": f["nueva"],
               "ajuste_base": float(f["ajuste_base"]), "base": float(f["neto"]), "anticipo": float(f["impuesto"] + f["adicional"])}
              for f in r["iibb"]["filas"]]
     avisos = []
     suma = round(sum(f["coeficiente"] for f in filas), 6)
     if not filas:
         avisos.append("El cliente no tiene jurisdicciones: cargalas en Clientes.")
-    elif abs(suma - 1) > 0.00005:
+    elif abs(suma - 1) > 0.00005 and not r["iibb"]["reparto_ok"]:
         avisos.append(f"Los coeficientes del cliente suman {suma:g} y tienen que sumar 1: corregilos en Clientes.")
     if not dato["ventas"]:
         avisos.append("Xubio no tiene ventas de este mes.")
@@ -172,7 +179,10 @@ def hoja(periodo: str, clientes: list[dict]) -> Hoja:
                 h.poner(f"B{r}", c["base"], formato="pbase")
             h.poner(f"C{r}", f["coeficiente"], formato="pcoef")
             ajuste = f"+{f['ajuste_base']}" if f["ajuste_base"] else ""
-            h.poner(f"D{r}", f"=+$B${primera}*C{r}{ajuste}", formato="pesos")
+            # Las ventas de una jurisdicción nueva van enteras a su fila y no se reparten.
+            nuevas = "".join(f"-{x['base'] - x['ajuste_base']!r}" for x in c["filas"] if x["nueva"])
+            general = f"($B${primera}{nuevas})" if nuevas else f"$B${primera}"
+            h.poner(f"D{r}", f["base"] if f["nueva"] else f"=+{general}*C{r}{ajuste}", formato="pesos")
             h.poner(f"E{r}", round(f["alicuota"] / 100, 6), formato="palic")
             h.poner(f"F{r}", f"=+D{r}*E{r}", formato="pesos")
         total = primera + max(len(c["filas"]), 1)

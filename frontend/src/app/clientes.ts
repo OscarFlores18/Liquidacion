@@ -1,8 +1,9 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { BuscarJurisdicciones } from './buscar-jurisdicciones';
 import { CargaClientes } from './clientes-carga';
 import { Api } from './core/api';
 import { CuitPipe, ImportePipe } from './core/formato';
-import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, Sistema, nombreJurisdiccion } from './core/modelos';
+import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, JurisdiccionHallada, Sistema, nombreJurisdiccion } from './core/modelos';
 import { Avisos, CampoCuenta, CampoImporte } from './core/ui';
 
 const NUEVO: DatosCliente = {
@@ -14,11 +15,14 @@ type Filtro = 'todos' | 'completos' | 'faltantes';
 
 const sumar = (filas: JurisdiccionCliente[]) => Math.round(filas.reduce((s, j) => s + j.coeficiente, 0) * 1e6) / 1e6;
 
+/** Suman 1, o son todas nuevas y todavía no hay coeficientes. */
+const reparteBien = (filas: JurisdiccionCliente[]) => sumar(filas) === 1 || (filas.length > 0 && filas.every((j) => j.nueva));
+
 /** Lo que le falta a un cliente para liquidar y para que entren los bots. */
 function faltantes(c: Cliente): string[] {
   const hay = (codigo: number) => c.jurisdicciones.some((j) => j.codigo === codigo);
   const falta: string[] = [];
-  if (sumar(c.jurisdicciones) !== 1) falta.push('coeficientes');
+  if (!reparteBien(c.jurisdicciones)) falta.push('coeficientes');
   if (hay(901) && !c.claves.agip.cargada) falta.push('clave de AGIP');
   if (hay(902) && !c.claves.arba.cargada) falta.push('clave de ARBA');
   if (!c.claves.arca.cargada) falta.push('clave de ARCA');
@@ -30,7 +34,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
 /** Datos fijos de cada cliente: coeficientes, alícuotas y las claves que usan los bots. */
 @Component({
   selector: 'app-clientes',
-  imports: [CampoCuenta, CampoImporte, CargaClientes, CuitPipe, ImportePipe],
+  imports: [BuscarJurisdicciones, CampoCuenta, CampoImporte, CargaClientes, CuitPipe, ImportePipe],
   template: `
     <div class="ej-cab-fila">
       <div class="ej-cab-info">
@@ -106,8 +110,8 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
 
           <div class="cl-reparto-cab">
             <h3>Jurisdicciones</h3>
-            <span class="mf-badge" [class.mf-badge-ok]="suma() === 1" [class.mf-badge-aviso]="suma() !== 1">
-              {{ suma() === 1 ? 'Los coeficientes suman 1' : 'Suman ' + (suma() | importe: 6) + ': tienen que sumar 1' }}
+            <span class="mf-badge" [class.mf-badge-ok]="reparte()" [class.mf-badge-aviso]="!reparte()">
+              {{ suma() === 1 ? 'Los coeficientes suman 1' : reparte() ? 'Todas nuevas: sin coeficientes' : 'Suman ' + (suma() | importe: 6) + ': tienen que sumar 1' }}
             </span>
           </div>
           <div class="cl-reparto" aria-hidden="true">
@@ -120,8 +124,10 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
             <tbody>
               @for (j of datos().jurisdicciones; track j.codigo; let i = $index) {
                 <tr>
-                  <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong></td>
-                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /></td>
+                  <td><span [class]="'cl-punto cl-tono-' + (i % 5)" aria-hidden="true"></span>{{ j.codigo }} <strong>{{ nombre(j.codigo) }}</strong>
+                    @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
+                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }</td>
+                  <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /> }</td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>
@@ -135,6 +141,9 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
               <option value="">Agregar jurisdicción…</option>
               @for (j of disponibles(); track j[0]) { <option [value]="j[0]">{{ j[0] }} {{ j[1] }}</option> }
             </select>
+            @for (c of elegidos(); track c.id) {
+              <app-buscar-jurisdicciones [cliente]="c.id" [motivo]="c.claves.arca.cargada ? '' : 'Falta la clave de ARCA'" despues=" y guardá el cliente" (halladas)="sumarHalladas($event)" />
+            }
             <span class="flex-1"></span>
             @if (elegidoId()) {
               @if (sinGuardar()) { <span class="cl-ojo">Cambios sin guardar</span> }
@@ -176,6 +185,7 @@ export class PantallaClientes {
   protected readonly elegidos = computed(() => this.clientes().filter((c) => c.id === this.elegidoId()));
   protected readonly sinGuardar = computed(() => JSON.stringify(this.datos()) !== JSON.stringify(this.original()));
   protected readonly suma = computed(() => sumar(this.datos().jurisdicciones));
+  protected readonly reparte = computed(() => reparteBien(this.datos().jurisdicciones));
   /** El ancho total de la barra: si los coeficientes pasan de 1, se achican para entrar. */
   protected readonly mayor = computed(() => Math.max(this.suma(), 1));
   protected readonly disponibles = computed(() => JURISDICCIONES.filter(([c]) => !this.datos().jurisdicciones.some((j) => j.codigo === c)));
@@ -236,6 +246,10 @@ export class PantallaClientes {
     this.cambiar({ jurisdicciones: this.datos().jurisdicciones.map((j, n) => (n === i ? { ...j, ...parte } : j)) });
   }
 
+  protected marcarNueva(i: number, nueva: boolean): void {
+    this.cambiarFila(i, nueva ? { nueva, coeficiente: 0 } : { nueva, alta: null });
+  }
+
   protected quitarFila(i: number): void {
     this.cambiar({ jurisdicciones: this.datos().jurisdicciones.filter((_, n) => n !== i) });
   }
@@ -244,8 +258,17 @@ export class PantallaClientes {
     const codigo = Number(campo.value);
     campo.value = '';
     if (!codigo) return;
-    const filas = [...this.datos().jurisdicciones, { codigo, coeficiente: 0, alicuota: 0 }];
+    // Si las demás ya se reparten todo, la que se agrega es una que recién se abre.
+    const filas = [...this.datos().jurisdicciones, { codigo, coeficiente: 0, alicuota: 0, nueva: this.suma() === 1 }];
     this.cambiar({ jurisdicciones: filas.sort((a, b) => a.codigo - b.codigo) });
+  }
+
+  /** Lo que encontró el bot en el padrón queda en la ficha, para completar la alícuota y guardar. */
+  protected sumarHalladas(halladas: JurisdiccionHallada[]): void {
+    const filas = this.datos().jurisdicciones;
+    const faltan = halladas.filter((h) => !filas.some((j) => j.codigo === h.codigo))
+      .map((h) => ({ codigo: h.codigo, coeficiente: 0, alicuota: 0, nueva: true, alta: h.alta.slice(0, 7) }));
+    this.cambiar({ jurisdicciones: [...filas, ...faltan].sort((a, b) => a.codigo - b.codigo) });
   }
 
   protected guardar(): Promise<void> {

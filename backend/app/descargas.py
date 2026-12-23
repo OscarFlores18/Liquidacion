@@ -149,7 +149,7 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
             grupos.append((archivo, datos, lectura))
     leidas = {c for g in grupos for c in g[2].clases}
     vacias = pedido.sin_datos - leidas
-    if not leidas and not vacias and not pedido.ddjj:
+    if not leidas and not vacias and not pedido.ddjj and not pedido.padron:
         return []
     with almacen.candado:
         # Se vuelve a leer: la persona pudo cargar saldos mientras el bot trabajaba.
@@ -165,6 +165,7 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
                 continue
             almacen.incorporar(actual, "El bot consultó y no había", Lectura(clases={clase}))
         saldos, dudas = almacen.aplicar_ddjj(actual, pedido.ddjj) if pedido.ddjj else ([], [])
-        pedido.problemas += dudas
+        nuevas, otras = almacen.aplicar_padron(actual, pedido.padron) if pedido.padron else ([], [])
+        pedido.problemas += dudas + otras
         almacen.guardar_liquidacion(actual)
-    return saldos + [CLASES[c] for c in CLASES if c in leidas] + [f"{CLASES[c]} (sin movimientos)" for c in CLASES if c in vacias]
+    return nuevas + saldos + [CLASES[c] for c in CLASES if c in leidas] + [f"{CLASES[c]} (sin movimientos)" for c in CLASES if c in vacias]

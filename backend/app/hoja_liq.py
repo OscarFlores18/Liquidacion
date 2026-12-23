@@ -10,7 +10,7 @@ from datetime import date
 
 from .borrador import Hoja
 from .hojas_fo import tiene_sirtac
-from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista
+from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_monotributista, nuevas
 
 FILA_JURISDICCION = {901: 14, 902: 16, **{c: 17 + i for i, c in enumerate(range(903, 925))}}
 _ROTULOS = {901: "901-CABA", 902: "902-BUENOS AIRES (*)", 922: "922-SGO. DEL ESTERO", 923: "923-T.DEL FUEGO A.I.A.S."}
@@ -29,6 +29,9 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     codigos = [int(j["codigo"]) for j in liq["jurisdicciones"]]
     por_codigo = {int(j["codigo"]): j for j in liq["jurisdicciones"]}
     mono = es_monotributista(liq)
+    # Las nuevas no tienen coeficiente: su base son sus ventas, que salen de la base que se reparte.
+    propias = nuevas(liq)
+    menos = "".join(f"-C{FILA_JURISDICCION[c]}" for c in propias)
 
     h.poner("A1", None, "lcaja", hasta="B3")
     h.poner("C1", "Papeles de trabajo de Liquidación de IVA e IIBB", "ltitulo", hasta="O3")
@@ -48,14 +51,16 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
     h.poner("B7", date.fromisoformat(liq["vencimiento"]) if liq.get("vencimiento") else None, "centro", "fecha")
     alicuotas = ("21", "10.5", "27", "5", "2.5")
     for fila, texto, formula in (
-        (8, "BASE IMPONIBLE TOTAL", ventas["total"] if mono else "+".join(ventas[f"neto {a}"] for a in alicuotas)),
+        (8, "BASE IMPONIBLE TOTAL", (ventas["total"] if mono else "+".join(ventas[f"neto {a}"] for a in alicuotas)) + menos),
         (9, "IVA DF TOTAL", "+".join(ventas[f"iva {a}"] for a in alicuotas)),
-        (10, "TOTAL DE VENTAS", "B8" if mono else "B8+B9"),
+        (10, "TOTAL DE VENTAS", ("B8" if mono else "B8+B9") + menos.replace("-", "+")),
     ):
         h.poner(f"A{fila}", texto, "lnegrita")
         h.poner(f"B{fila}", f"={formula}", "lnegrita", "importe")
     if mono:
         h.poner("C8", "Monotributista: la base es el total facturado")
+    if propias:
+        h.poner("C9" if mono else "C8", f"Sin las ventas de {', '.join(JURISDICCIONES[c] for c in propias)}: jurisdicción nueva, tributa por sus ventas", hasta="H9" if mono else "H8")
 
     # --- IIBB
     h.poner("A12", "LIQUIDACIÓN IIBB", "lnegrita")
@@ -68,8 +73,8 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         if codigo > 902 and codigo not in por_codigo:
             h.filas_ocultas.add(f)
         h.poner(f"A{f}", _rotulo(codigo), "lamarillo")
-        h.poner(f"B{f}", j.get("coeficiente", 0), formato="coef")
-        h.poner(f"C{f}", f"=ROUND(B8*B{f},2)" + ("-C15" if codigo == 901 else ""), formato="dos")
+        h.poner(f"B{f}", 0 if codigo in propias else j.get("coeficiente", 0), formato="coef")
+        h.poner(f"C{f}", f"=ROUND({ventas[f'provincia {codigo}']},2)" if codigo in propias else f"=ROUND(B8*B{f},2)" + ("-C15" if codigo == 901 else ""), formato="dos")
         h.poner(f"D{f}", j.get("ajuste_base") or None, formato="dos")
         h.poner(f"H{f}", round(j.get("alicuota", 0) / 100, 8), formato="gral")
         # San Juan y Tierra del Fuego llevan un adicional sobre el impuesto o sobre la base.

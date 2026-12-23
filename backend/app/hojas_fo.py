@@ -12,10 +12,10 @@ from __future__ import annotations
 import io
 from datetime import date
 
-from openpyxl.utils import get_column_letter
+from openpyxl.utils import column_index_from_string, get_column_letter
 
 from .borrador import _COLUMNAS_LIBRO, Hoja, _libro, _sig
-from .calculo import JURISDICCIONES, presentes, se_toma
+from .calculo import JURISDICCIONES, codigo_provincia, es_monotributista, nuevas, presentes, provincias_de_ventas, se_toma
 from .lectores import fecha, normalizar, numero
 
 XUBIO = ["Fecha", "Cuenta", "Concepto", "Comprobante", "Fecha Retención", "Comprobante Retención", "Organización", "CUIT", "Modo",
@@ -27,6 +27,9 @@ AGIP_RET = ["CUIT", "N° Ader", "Razon Social", "N° Certificado", "Norma", "Fec
 ARCA = ["CUIT Agente Ret./Perc.", "Denominación o Razón Social", "Impuesto", "Descripción Impuesto", "Régimen", "Descripción Régimen",
         "Fecha Ret./Perc.", "Número Certificado", "Descripción Operación", "Importe Ret./Perc.", "Número Comprobante", "Fecha Comprobante",
         "Descripción Comprobante", "Fecha Registración DJ Ag.Ret."]
+SIRCAR_PER = ["CUIT", "Agente", "Mes", "Año", "DDJJ", "Rect", "Comprobante", "Tipo Comprobante", "Letra", "Régimen", "Monto Sujeto", "Alícuota",
+              "Monto Percibido", "Fecha Percepción"]
+SIRCAR_RET = [t for t in SIRCAR_PER[:12] if t != "Letra"] + ["Monto Retenido", "Fecha Retención"]
 _TIPO = {"percepcion": "Percepción", "retencion": "Retención", "recaudacion": "Recaudación"}
 
 
@@ -87,6 +90,16 @@ def ventas(liq: dict, mes: str) -> tuple[Hoja, dict[str, str]]:
     h.poner(f"{tot}{ng}", f"=U{t}", formato="dos")
     h.poner(f"{tot}{con + 3}", f"={tot}{ng}", formato="dos")
     h.poner(f"{tot}{con + 4}", f"=SUM({tot}{con + 1}:{tot}{con + 3})", "suma", "dos")
+    if nuevas(liq):
+        # La provincia de cada venta: de acá sale la base de una jurisdicción nueva.
+        h.poner("W5", "Provincia", "cab2")
+        h.anchos.append(26)
+        for f, provincia in enumerate(provincias_de_ventas(liq), start=6):
+            h.poner(f"W{f}", JURISDICCIONES.get(codigo_provincia(provincia), provincia) or None, texto=True)
+        columnas = ["V"] if es_monotributista(liq) else [c for _, c in alicuotas]
+        for codigo in nuevas(liq):
+            refs[f"provincia {codigo}"] = "+".join(
+                f"SUMIFS('{h.nombre}'!{c}6:{c}{t - 2},'{h.nombre}'!W6:W{t - 2},\"{JURISDICCIONES[codigo]}\")" for c in columnas)
     return h, refs
 
 
@@ -143,7 +156,9 @@ def _de_reserva(m: dict) -> dict:
     if m["impuesto"] == "IVA":
         return {"denominacion o razon social": quien, "impuesto": 216 if m["clase"] == "arca_sire" else 767, "fecha ret./perc.": cuando,
                 "descripcion operacion": "PERCEPCION" if m["tipo"] == "percepcion" else "RETENCION", "importe ret./perc.": plata, "numero comprobante": cual}
-    return {"razon social": quien, "razonsocial": quien, "fecha percepcion": cuando, "fecha retencion": cuando, "fechapresentacion": cuando,
+    return {"agente": quien, "comprobante": cual, "fecha percepcion": cuando, "fecha retencion": cuando, "monto percibido": plata, "monto retenido": plata,
+            "mes": cuando[5:7], "ano": cuando[:4]} if m["clase"].startswith("sircar") else {
+            "razon social": quien, "razonsocial": quien, "fecha percepcion": cuando, "fecha retencion": cuando, "fechapresentacion": cuando,
             "n° comprobante": cual, "cbu": cual, "monto percibido": plata, "monto retenido": plata, "imprecaudporjuris": plata}
 
 
@@ -258,6 +273,7 @@ def percepciones_iibb(movs: list[dict], nombres: dict[str, str], refs: dict) -> 
     _diferencia(h, t, fin, d1, "X", "ARBA")
     refs["arba_per", 902] = f"'Per IIBB'!X{t}"
     _otras(h, t + 6, _de(movs, "xubio", "percepcion"), "PERCEPCIONES DE OTRAS JURISDICCIONES")
+    _sircar(h, "N", t + 6, movs, "percepcion", refs)
     return h
 
 
@@ -271,14 +287,34 @@ def _diferencia(h: Hoja, t: int, fin: int, desde: int, col: str, organismo: str)
     h.poner(f"K{t + 2}", f"=K{t}+K{t + 1}", "suma", "dos")
 
 
-def _otras(h: Hoja, fila: int, movimientos: list[dict], titulo: str) -> None:
-    """Lo que Xubio tiene de otras provincias: no hay descarga con qué compararlo, pero no se esconde."""
+def _otras(h: Hoja, fila: int, movimientos: list[dict], titulo: str) -> int:
+    """Lo que Xubio tiene de otras provincias. Devuelve la primera fila libre que queda abajo."""
     otras = [m for m in movimientos if m["impuesto"] not in (901, 902, "IVA")]
     if otras:
         h.poner(f"A{fila}", "XUBIO", "lnegrita")
         h.poner(f"B{fila}", titulo, "lnegrita")
         _tabla(h, "A", fila + 1, XUBIO, otras, "")
         _total(h, f"K{fila + 2 + len(otras)}", fila + 2, fila + 1 + len(otras))
+        return fila + 5 + len(otras)
+    return fila
+
+
+def _sircar(h: Hoja, col: str, fila: int, movs: list[dict], tipo: str, refs: dict) -> None:
+    """Lo que informa SIRCAR (SIFERE), un bloque por provincia, con el total que va a la liquidación."""
+    clase, titulos = ("sircar_per", SIRCAR_PER) if tipo == "percepcion" else ("sircar_ret", SIRCAR_RET)
+    suyos = _de(movs, "organismo", tipo, clases=(clase,))
+    plata = _sig(col, next(i for i, t in enumerate(titulos) if t in ("Monto Percibido", "Monto Retenido")))
+    if suyos:
+        ultima = column_index_from_string(_sig(col, len(titulos) - 1))
+        h.anchos += [16] * (ultima - len(h.anchos))
+    for codigo in sorted({m["impuesto"] for m in suyos}):
+        filas = [m for m in suyos if m["impuesto"] == codigo]
+        h.poner(f"{col}{fila}", f"{codigo} - {JURISDICCIONES[codigo].upper()} - DESCARGA SIRCAR", "lnegrita")
+        _tabla(h, col, fila + 1, titulos, filas, "")
+        fin = fila + 1 + len(filas)
+        _total(h, f"{plata}{fin + 1}", fila + 2, fin, "lverde")
+        refs[clase, codigo] = f"'{h.nombre}'!{plata}{fin + 1}"
+        fila = fin + 4
 
 
 def retenciones_iibb(movs: list[dict], nombres: dict[str, str], refs: dict) -> Hoja:
@@ -326,7 +362,7 @@ def retenciones_iibb(movs: list[dict], nombres: dict[str, str], refs: dict) -> H
     _control(h, "G", range(c4 + 1, c4 + 1 + len(o2)), ("A", "F"), ("H", "K", c2 + 1, f2), "Xubio")
     _total(h, f"F{f4 + 1}", c4 + 1, f4, "lverde")
     refs["arba_ret", 902] = f"'Ret IIBB'!F{f4 + 1}"
-    _otras(h, f4 + 5, _de(movs, "xubio", "retencion"), "RETENCIONES DE OTRAS JURISDICCIONES")
+    _sircar(h, "A", _otras(h, f4 + 5, _de(movs, "xubio", "retencion"), "RETENCIONES DE OTRAS JURISDICCIONES"), movs, "retencion", refs)
     return h
 
 

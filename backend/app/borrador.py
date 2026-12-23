@@ -257,7 +257,9 @@ def _liquidacion(liq: dict, r: dict, ventas: dict[str, str], compras: dict[str, 
         codigo, transporte = fila["codigo"], fila["base_transporte"]
         h.poner(f"A{f}", f"{codigo} - {JURISDICCIONES[codigo]}")
         h.poner(f"B{f}", float(fila["coeficiente"]), formato="coef")
-        h.poner(f"C{f}", f"=ROUND($B$7*B{f},2)" + (f"-C{f + 1}" if transporte else ""), formato="importe")
+        propias = float(r["base"] - r["iibb"]["general"])  # las ventas de las jurisdicciones nuevas no se reparten
+        base = f"($B$7-{propias!r})" if propias else "$B$7"
+        h.poner(f"C{f}", float(fila["imponible"]) if fila["nueva"] else f"=ROUND({base}*B{f},2)" + (f"-C{f + 1}" if transporte else ""), formato="importe")
         h.poner(f"D{f}", float(fila["ajuste_base"]), formato="importe")
         h.poner(f"H{f}", float(fila["alicuota"]) / 100, formato="pct")
         extra = ""

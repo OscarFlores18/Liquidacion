@@ -49,6 +49,8 @@ se carga, y una descarga fallida no pisa lo que ya estaba bien.
 | Mis Retenciones, impuestos 767 y 216 | ARCA (Excel) | Créditos de IVA |
 | SIRCREB | SIFERE Web (PDF) | Recaudaciones bancarias por jurisdicción |
 | SIRTAC | SIFERE Web (Excel o PDF) | Recaudaciones de tarjetas por jurisdicción |
+| SIRCAR | SIFERE Web (Excel, uno por provincia) | Retenciones y percepciones de las demás provincias |
+| Ventas por Provincia | Xubio (Excel) | La base de una jurisdicción nueva, que todavía no tiene coeficiente |
 | Informe de retenciones y percepciones | Xubio, Impuestos | Opcional: control contra los organismos |
 
 Se puede soltar la carpeta que arma la app de escritorio: lo que no hace falta o está repetido se saltea.

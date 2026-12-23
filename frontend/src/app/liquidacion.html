@@ -25,7 +25,7 @@
       @if (paso() === 'archivos' && !descargaPropia()?.activa) {
         <button type="button" class="mf-btn lq-btn-bots" [disabled]="ocupada() || !!descarga()?.activa" (click)="descargar(paraBajar())">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 5-5m-5 5-5-5M4 20h16" /></svg>
-          {{ faltan().length || !l.sifere ? 'Traer lo que falta con los bots' : 'Traer todo de nuevo con los bots' }}</button>
+          {{ paraBajar().join() === 'sifere' ? 'Consultar el saldo a favor' : paraBajar().length < 4 || faltan().length ? 'Traer lo que falta con los bots' : 'Traer todo de nuevo con los bots' }}</button>
       }
       @if (siguiente(); as s) {
         <button type="button" class="mf-btn" [disabled]="s.cerrado" [title]="s.cerrado ? 'Se habilita con todos los archivos obligatorios' : ''" (click)="ir(s.id)">Seguir a {{ s.nombre }} →</button>
@@ -103,7 +103,7 @@
                     @if (a.viejo) { <small class="fu-amarillo">El bot no lo pudo bajar de nuevo: quedó el que ya estaba, cargado el {{ cuando(c.cargado) }}.</small> }
                   } @else {
                     @if (a.clase === 'sirtac') {
-                      <small [class.fu-amarillo]="l.sirtac">{{ l.sirtac ? 'Hace falta: el cliente tiene SIRTAC' : 'No hace falta: el cliente no tiene SIRTAC' }}</small>
+                      <small class="fu-amarillo">Hace falta: el cliente tiene SIRTAC</small>
                     } @else {
                       <small [class.fu-rojo]="faltan().some((x) => x.clase === a.clase)">{{ faltan().some((x) => x.clase === a.clase) ? 'Falta cargarlo' : 'Opcional' }}</small>
                     }
@@ -118,19 +118,14 @@
                 }
               </li>
             }
-            @if (f.clave === 'arca') {
-              <li>
-                <span class="fu-marca" [class.fu-ok]="l.sifere" aria-hidden="true">{{ l.sifere ? '✓' : '–' }}</span>
-                <div class="fu-info">
-                  <strong>Saldo a favor del mes anterior (SIFERE)</strong>
-                  @if (l.sifere; as s) {
-                    <small>{{ saldosSifere() }} · consultado el {{ s.consultado | fecha }}</small>
-                  } @else { <small>Sin consultar: sale del Resumen de DDJJs y Pagos</small> }
-                </div>
-                <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [disabled]="ocupada() || !!descarga()?.activa" (click)="descargar(['sifere'])">{{ l.sifere ? 'Consultar de nuevo' : 'Traer solo esto' }}</button>
-              </li>
-            }
           </ul>
+          @if (f.clave === 'arca') {
+            <p class="fu-saldo">
+              @if (l.sifere; as s) { Saldo a favor del mes anterior: <strong>{{ saldosSifere() }}</strong><span class="mf-tenue"> (SIFERE, {{ s.consultado | fecha }})</span> }
+              @else { <span class="mf-tenue">Saldo a favor del mes anterior: todavía no se consultó en SIFERE</span> }
+              <button type="button" class="mf-btn-link" [disabled]="ocupada() || !!descarga()?.activa" (click)="descargar(['sifere'])">{{ l.sifere ? 'Consultar de nuevo' : 'Consultar' }}</button>
+            </p>
+          }
           @if (f.clave === 'arca' && consulta(); as s) { @for (p of s.problemas; track $index) { <p class="fu-problema">{{ p }}</p> }
             @if (s.captura) { <button type="button" class="mf-btn-link" (click)="verPantalla('sifere', 'SIFERE')">Ver dónde frenó</button> } }
           @if (f.bot; as b) {
@@ -276,8 +271,10 @@
             <tbody>
               @for (f of r.iibb.filas; track f.codigo) { @if (jurisdiccion(f.codigo); as j) {
                 <tr>
-                  <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}</th>
-                  <td class="num"><app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /></td>
+                  <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}
+                    @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
+                      <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(f.codigo, $any($event.target).checked)" /> Nueva</label> }</th>
+                  <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /> }</td>
                   <td class="num">{{ f.imponible | importe }}
                     @if (f.base_transporte) { <small class="lq-nota">+ {{ f.base_transporte | importe }} transporte</small> }</td>
                   <td class="num"><app-importe [etiqueta]="'Ajuste de base de ' + f.nombre" [valor]="j.ajuste_base" (cambio)="cambiarFila(f.codigo, { ajuste_base: $event })" /></td>
@@ -296,7 +293,7 @@
             </tbody>
             <tfoot>
               <tr>
-                <td>Total</td><td class="num" [class.lq-mal]="r.iibb.total.coeficiente !== 1">{{ r.iibb.total.coeficiente | importe: 6 }}</td>
+                <td>Total</td><td class="num" [class.lq-mal]="!r.iibb.reparto_ok">{{ r.iibb.total.coeficiente | importe: 6 }}</td>
                 <td class="num">{{ r.iibb.total.imponible + r.iibb.total.base_transporte | importe }}</td><td></td><td></td>
                 <td class="num">{{ r.iibb.total.impuesto | importe }}</td><td class="num">{{ r.iibb.total.retenciones | importe }}</td>
                 <td class="num">{{ r.iibb.total.percepciones | importe }}</td><td class="num">{{ r.iibb.total.recaudaciones | importe }}</td>
@@ -307,6 +304,12 @@
             </tfoot>
           </table>
         </div>
+        <app-buscar-jurisdicciones [cliente]="l.cliente_id" [periodo]="l.periodo" (halladas)="aplicarPadron()" />
+        @if (r.iibb.por_provincia.length) {
+          <p class="lq-provincias"><strong>Ventas por provincia:</strong>
+            @for (p of r.iibb.por_provincia; track p.nombre) { <span>{{ p.nombre || 'Sin provincia' }} {{ p.importe | importe }}</span> }
+            <span class="mf-tenue">Se reparten por coeficiente {{ r.iibb.general | importe }}</span></p>
+        }
       </section>
     }
 

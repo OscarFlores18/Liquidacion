@@ -14,11 +14,11 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, deducciones, deducciones_sifere, descargas, excel, provision, provision_xubio, vistas
-from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
+from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, deducciones, deducciones_sifere, descargas, excel, padron, provision, provision_xubio, vistas
+from .lectores import CLASES, SIRCAR, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 from .lectores import cuit as limpiar_cuit
 
 MAX_ARCHIVO = 25 * 1024 * 1024
@@ -66,6 +66,17 @@ class JurisdiccionCliente(BaseModel):
     codigo: int = Field(ge=901, le=924)
     coeficiente: float = Field(ge=0, le=1)
     alicuota: float = Field(ge=0, le=100)
+    # Sin coeficiente hasta la declaración anual: tributa por lo vendido en esa provincia. `alta`: AAAA-MM, si se sabe.
+    nueva: bool = False
+    alta: str | None = Field(default=None, pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+
+    @model_validator(mode="after")
+    def _sin_coeficiente(self):
+        if self.nueva:
+            self.coeficiente = 0
+        else:
+            self.alta = None
+        return self
 
 
 class Jurisdiccion(JurisdiccionCliente):
@@ -170,6 +181,8 @@ def _mismos_datos(a: Lectura, b: Lectura, clase: str) -> bool:
     def firma(x: Lectura):
         if clase in ("ventas", "compras"):
             return sorted((c["cuit"], c["numero"], c["total"]) for c in getattr(x, clase))
+        if clase == "ventas_provincia":
+            return sorted((p["clave"], p["provincia"], p["neto"]) for p in x.provincias)
         return sorted((m["cuit"], m["impuesto"], m["importe"]) for m in x.movimientos if m["clase"] == clase)
     return firma(a) == firma(b)
 
@@ -317,12 +330,19 @@ def traer_deducciones(periodo: str, cliente_id: str):
         if not sitios:
             raise ValueError("El cliente no tiene CABA ni Buenos Aires entre sus jurisdicciones: no hay nada que traer de AGIP ni de ARBA.")
         liq = deducciones.preparar(cliente_id, _periodo(periodo))
+        _sin_busqueda()
         descargas.iniciar(liq["id"], sitios)
     except almacen.NoExiste as e:
         raise HTTPException(404, str(e.args[0])) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return descargas.estado()
+
+
+def _sin_busqueda() -> None:
+    """SIFERE deja una sola sesión por CUIT: los bots que entran ahí van de a uno."""
+    if padron.estado()["activa"]:
+        raise ValueError("Se están buscando jurisdicciones nuevas: esperá a que termine.")
 
 
 class EnSifere(BaseModel):
@@ -333,6 +353,7 @@ class EnSifere(BaseModel):
 def deducciones_en_sifere(periodo: str, cliente_id: str, tarea: str, datos: EnSifere):
     """Probar el recorrido en SIFERE sin importar, o importar los lotes en el borrador del mes. Solo desde los botones."""
     try:
+        _sin_busqueda()
         deducciones_sifere.iniciar(tarea, _periodo(periodo), cliente_id, datos.cortar)
     except almacen.NoExiste as e:
         raise HTTPException(404, str(e.args[0])) from e
@@ -460,7 +481,7 @@ async def importar_papel(archivo: Annotated[UploadFile, File()]):
         cliente = next((c for c in almacen.clientes() if c["cuit"] == papel["cuit"]), None)
         if not cliente:
             datos = Cliente(nombre=papel["cliente"] or papel["cuit"], cuit=papel["cuit"], jurisdicciones=[
-                {k: j[k] for k in ("codigo", "coeficiente", "alicuota")} for j in papel["jurisdicciones"]])
+                {k: j[k] for k in ("codigo", "coeficiente", "alicuota", "nueva") if k in j} for j in papel["jurisdicciones"]])
             cliente = almacen.guardar_cliente(datos.model_dump())
         liq = almacen.crear_liquidacion(cliente["id"], papel["periodo"])
         nombre = archivo.filename or "FO 04-03.xlsx"
@@ -506,7 +527,8 @@ async def cargar(id_: str, archivos: Annotated[list[UploadFile], File()]):
                 verificar(lectura, actual["cuit"], actual["periodo"])
             except ArchivoInvalido as e:
                 raise ArchivoInvalido(f"{nombre}: {e}") from None
-        repetidas = [c for c in lectura.clases if c in vistas]
+        # De SIRCAR hay un archivo por provincia: dos provincias distintas no se pisan.
+        repetidas = [c for c in lectura.clases if c in vistas and not (c in SIRCAR and lectura.sircar and not lectura.sircar & vistas[c][1].sircar)]
         for clase in repetidas:
             # Dos archivos distintos del mismo tipo se pisarían: que la persona decida cuál va.
             if not _mismos_datos(vistas[clase][1], lectura, clase):
@@ -629,6 +651,7 @@ def bajar_excel(id_: str):
 
 @app.post("/api/liquidaciones/{id_}/descargar")
 def descargar(id_: str, datos: Sitios):
+    _sin_busqueda()
     descargas.iniciar(id_, datos.sitios)
     return descargas.estado()
 
@@ -651,6 +674,44 @@ def ver_captura(sitio: str):
 def cancelar_descarga():
     descargas.cancelar()
     return descargas.estado()
+
+
+# --- Jurisdicciones nuevas, según el Padrón Web ---------------------------------------------------
+
+
+class BuscarJurisdicciones(BaseModel):
+    cliente_id: str
+    periodo: str | None = Field(default=None, pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+
+
+@app.post("/api/padron")
+def buscar_jurisdicciones(datos: BuscarJurisdicciones):
+    padron.iniciar(datos.cliente_id, datos.periodo)
+    return padron.estado()
+
+
+@app.get("/api/padron")
+def ver_padron():
+    return padron.estado()
+
+
+@app.post("/api/padron/cancelar")
+def cancelar_padron():
+    padron.cancelar()
+    return padron.estado()
+
+
+@app.get("/api/padron/foto")
+def ver_foto_padron():
+    imagen = padron.foto()
+    if not imagen:
+        raise HTTPException(404, "No quedó una captura.")
+    return Response(imagen, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/liquidaciones/{id_}/padron")
+def aplicar_padron(id_: str):
+    return _completa(padron.aplicar(id_))
 
 
 # --- Versión nueva de la app --------------------------------------------------------------------

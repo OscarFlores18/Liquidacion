@@ -20,14 +20,17 @@ import warnings
 import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 
 import openpyxl
 
+from .calculo import clave_comprobante, codigo_provincia
+
 CLASES = {
     "ventas": "Libro IVA Ventas (Xubio)",
     "compras": "Libro IVA Compras (Xubio)",
+    "ventas_provincia": "Ventas por Provincia (Xubio)",
     "agip_per": "Percepciones AGIP",
     "agip_ret": "Retenciones AGIP",
     "arba_per": "Percepciones ARBA",
@@ -38,8 +41,11 @@ CLASES = {
     "arca_sire": "Retenciones de IVA por SIRE (ARCA)",
     "sircreb": "SIRCREB",
     "sirtac": "SIRTAC",
+    "sircar_per": "Percepciones de otras provincias (SIRCAR)",
+    "sircar_ret": "Retenciones de otras provincias (SIRCAR)",
     "xubio_retper": "Retenciones y percepciones en Xubio",
 }
+SIRCAR = ("sircar_per", "sircar_ret")
 
 MAX_DESCOMPRIMIDO = 100 * 1024 * 1024
 
@@ -58,6 +64,10 @@ class Lectura:
     ventas: list[dict] = field(default_factory=list)
     compras: list[dict] = field(default_factory=list)
     movimientos: list[dict] = field(default_factory=list)
+    # De Ventas por Provincia: a qué provincia va cada comprobante.
+    provincias: list[dict] = field(default_factory=list)
+    # SIRCAR se baja de a una provincia: cuáles trae, para no pisar las otras.
+    sircar: set[int] = field(default_factory=set)
     # Solo del FO 04-03: cliente, cuit, jurisdicciones, iva, transporte, vencimiento, periodo.
     papel: dict | None = None
     avisos: list[str] = field(default_factory=list)
@@ -69,6 +79,8 @@ class Lectura:
         self.ventas += otra.ventas
         self.compras += otra.compras
         self.movimientos += otra.movimientos
+        self.provincias += otra.provincias
+        self.sircar |= otra.sircar
         self.avisos += otra.avisos
         self.titular = self.titular or otra.titular
         self.papel = self.papel or otra.papel
@@ -236,6 +248,11 @@ def _firma(nombres: list[str]) -> str | None:
     n = set(nombres)
     if {"fecha", "comprobante", "neto gravado 21%", "iva 21%"} <= n:
         return "ventas" if "cliente" in n else "compras"
+    if {"documento", "importe neto", "provincia"} <= n:
+        return "ventas_provincia"
+    # Antes que AGIP: SIRCAR también dice «Monto Percibido» y «Monto Retenido».
+    if "monto sujeto" in n and ("monto percibido" in n or "monto retenido" in n):
+        return "sircar_per" if "monto percibido" in n else "sircar_ret"
     if {"concepto", "modo", "importe"} <= n:
         return "xubio_retper"
     if "monto percibido" in n:
@@ -274,7 +291,9 @@ def _comprobante(f: dict) -> dict | None:
     def n(campo):
         return numero(f.get(campo)) or 0.0
     alicuotas = ("21", "10.5", "27", "5", "2.5")
-    return {
+    # La hoja Ventas del FO 04-03 lleva la provincia si hay una jurisdicción nueva.
+    provincia = {"provincia": str(f["provincia"]).strip()} if f.get("provincia") else {}
+    return provincia | {
         "fecha": cuando, "tipo": str(f.get("tipo") or "").strip(), "numero": str(f.get("comprobante") or "").strip(),
         "nombre": str(f.get("cliente") or f.get("proveedor") or "").strip(), "cuit": cuit(f.get("cuit")),
         "condicion": str(f.get("condicion iva") or "").strip(),
@@ -307,11 +326,115 @@ def _tipo(texto: str) -> str | None:
     return None
 
 
+def _leer_provincias(filas: list[dict], salida: Lectura) -> None:
+    """Ventas por Provincia de Xubio: un renglón por producto. Interesa la provincia de cada comprobante."""
+    salida.clases.add("ventas_provincia")
+    documentos: dict[str, dict] = {}
+    for f in filas:
+        documento, importe = str(f.get("documento") or "").strip(), numero(f.get("importe neto"))
+        if not fecha(f.get("fecha")) or not documento or importe is None:
+            continue
+        clave = clave_comprobante(documento, documento)
+        d = documentos.setdefault(clave, {"fecha": fecha(f.get("fecha")), "documento": documento, "nombre": str(f.get("cliente") or "").strip(),
+                                          "cuit": cuit(f.get("cuit")), "provincias": {}})
+        provincia = str(f.get("provincia") or "").strip()
+        d["provincias"][provincia] = d["provincias"].get(provincia, 0.0) + importe
+    for clave, d in documentos.items():
+        repartida = d.pop("provincias")
+        provincia = max(repartida, key=lambda p: abs(repartida[p]))
+        if len(repartida) > 1:
+            salida.avisos.append(f"{d['documento']} tiene más de una provincia ({', '.join(p or 'sin provincia' for p in repartida)}): se tomó entera para {provincia or 'ninguna'}.")
+        if provincia and codigo_provincia(provincia) is None:
+            salida.avisos.append(f"No se reconoció la provincia «{provincia}» de {d['documento']}: se reparte por coeficiente.")
+        salida.provincias.append({"clave": clave, "provincia": provincia, "neto": round(sum(repartida.values()), 2), **d})
+
+
+# --- SIRCAR: retenciones y percepciones de las demás provincias ------------------------
+
+
+def _fecha_sircar(valor) -> str | None:
+    """También la fecha como número de Excel (46335), que aparece al pegarla en otra planilla."""
+    if isinstance(valor, (int, float)) and 36526 <= valor <= 73050:
+        return (date(1899, 12, 30) + timedelta(days=int(valor))).isoformat()
+    return fecha(valor)
+
+
+def _provincia_escrita(textos: list[str]) -> int | None:
+    """La jurisdicción que dice un título: «921 - SANTA FE», «SANTA FE - DESCARGA»."""
+    for t in textos:
+        if m := re.search(r"\b(9[0-2]\d)\s*[-–]\s*[^\W\d]", t):
+            return int(m[1])
+        if codigo := next((c for parte in re.split(r"\s+[-–(]\s*|:", t) if (c := codigo_provincia(parte))), None):
+            return codigo
+    return None
+
+
+def _leer_sircar(filas: list[list], codigo: int | None, salida: Lectura) -> bool:
+    """Lo que baja SIFERE de SIRCAR, solo o pegado en el FO 04-03. Sin `codigo`, la provincia es la del título de arriba."""
+    hubo = False
+    for i, fila in enumerate(filas):
+        nombres = [normalizar(v) for v in fila]
+        if "monto sujeto" not in nombres or not ("monto percibido" in nombres or "monto retenido" in nombres):
+            continue
+        hubo = True
+        clase, tipo, plata = ("sircar_per", "percepcion", "monto percibido") if "monto percibido" in nombres else ("sircar_ret", "retencion", "monto retenido")
+        salida.clases.add(clase)
+        # La tabla puede tener otra al lado: va de la primera a la última columna seguida con título.
+        a = b = nombres.index("monto sujeto")
+        while a and nombres[a - 1]:
+            a -= 1
+        while b + 1 < len(nombres) and nombres[b + 1] and not nombres[b + 1].startswith("control"):
+            b += 1
+        columnas = nombres[a:b + 1]
+        renglones = []
+        for datos in filas[i + 1:]:
+            f = {}
+            for k, v in zip(columnas, datos[a:b + 1]):
+                f.setdefault(k, v) if v not in (None, "") else None
+            agente = re.search(r"\d{2}-?\d{8}-?\d(?!\d)", str(int(f["cuit"]) if isinstance(f.get("cuit"), float) else f.get("cuit") or f.get("agente") or ""))
+            importe = numero(f.get(plata))
+            if not agente or importe is None:
+                if any("monto sujeto" == normalizar(v) for v in datos) or renglones:
+                    break
+                continue
+            renglones.append((agente[0].replace("-", ""), importe, f))
+        titulos = [[str(v) for v in arriba[a:b + 1] if isinstance(v, str) and v.strip()] for arriba in reversed(filas[max(i - 6, 0):i])]
+        # La descarga lo dice: «Retenciones SIRCAR - Jurisdicción 921 - Período…» y «Contribuyente 30-…».
+        junto = " ".join(t for renglon in titulos for t in renglon)
+        dicho, de_quien = re.search(r"Jurisdicci[oó]n\s+(9[0-2]\d)\b", junto, re.I), re.search(r"Contribuyente\s+(\d{2}-\d{8}-\d)", junto, re.I)
+        if de_quien:
+            salida.titular = cuit(de_quien[1])
+        lugar = int(dicho[1]) if dicho else codigo or next((c for t in titulos if (c := _provincia_escrita(t))), None)
+        if not lugar and not renglones:
+            continue
+        if not lugar:
+            raise ArchivoInvalido("Es de SIRCAR, pero no dice de qué provincia es. Poné el código en el nombre del archivo, por ejemplo «SIRCAR percepciones 921.xls».")
+        salida.sircar.add(lugar)
+        for agente, importe, f in renglones:
+            nombre = re.sub(r"^[\d\s-]+", "", str(f.get("agente") or "")).strip()
+            cual = f.get("comprobante") or f.get("nro comprob") or ""
+            cual = str(int(cual)) if isinstance(cual, float) else str(cual)
+            cuando = _fecha_sircar(f.get("fecha percepcion") or f.get("fecha retencion"))
+            mes, _, anio = str(f.get("mes/ano") or "").partition("/")
+            datos = _renglon({**f, "agente": nombre, "comprobante": cual, "mes": f.get("mes") or mes, "ano": f.get("ano") or anio,
+                              "tipo comprobante": f.get("tipo comprobante") or f.get("tipo comprob"), "letra": f.get("letra") or f.get("letra compr") or f.get("letra comprob"),
+                              "fecha percepcion": cuando if tipo == "percepcion" else None, "fecha retencion": cuando if tipo == "retencion" else None})
+            salida.movimientos.append(_movimiento(clase, tipo, lugar, importe, fecha_=cuando, cuit_=agente, nombre=nombre, numero_=cual, datos=datos))
+    return hubo
+
+
 def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
     if firma in ("ventas", "compras"):
         salida.clases.add(firma)
         getattr(salida, firma).extend(c for c in map(_comprobante, filas) if c)
         return
+
+    if firma == "ventas_provincia":
+        _leer_provincias(filas, salida)
+        return
+
+    if firma in SIRCAR:
+        return  # La provincia está fuera de la tabla: ver _leer_sircar.
 
     if firma == "xubio_retper":
         salida.clases.add(firma)
@@ -629,7 +752,10 @@ def _leer_papel(hojas: dict[str, list[list]], liq: list[list]) -> dict:
             dato = {"codigo": int(m[1]), "coeficiente": numero(celda(i, 2)) or 0.0,
                     "alicuota": round((numero(celda(i, 8)) or 0.0) * 100, 4),
                     "ajuste_base": numero(celda(i, 4)) or 0.0, "saldo_anterior": numero(celda(i, 15)) or 0.0}
-            if dato["coeficiente"] or dato["ajuste_base"] or dato["saldo_anterior"]:
+            # Sin coeficiente y con base: es una jurisdicción nueva, que tributa por sus propias ventas.
+            if not dato["coeficiente"] and numero(celda(i, 3)):
+                dato["nueva"] = True
+            if dato["coeficiente"] or dato.get("nueva") or dato["ajuste_base"] or dato["saldo_anterior"]:
                 papel["jurisdicciones"].append(dato)
         elif rotulo.startswith("liquidacion iva"):
             en_jurisdicciones = False
@@ -673,6 +799,7 @@ def _leer_fo(hojas: dict[str, list[list]], nombre_liq: str) -> Lectura:
             continue
         for nombres, datos in _tablas(filas):
             _leer_tabla(_firma(nombres), datos, salida)
+        _leer_sircar(filas, None, salida)
         # Lo de ARBA está pegado sin encabezado: se reconoce por la forma del renglón.
         letra = {"per iibb": "P", "ret iibb": "R", "sircreb": "B"}.get(hoja)
         if letra:
@@ -681,7 +808,9 @@ def _leer_fo(hojas: dict[str, list[list]], nombre_liq: str) -> Lectura:
                 for c, valor in enumerate(fila[:-3]):
                     # Solo el texto pegado: las tablas con encabezado traen el CUIT en otra columna.
                     if cuit(valor) and fecha(fila[c + 1]):
-                        largo = 11 if letra != "R" else 6
+                        # Las retenciones van en 6 columnas, salvo que estén pegadas como las baja ARBA, en 11.
+                        entero = len(fila) > c + 10 and numero(fila[c + 10]) is not None and str(fila[c + 4] or "").strip().isdigit()
+                        largo = 11 if letra != "R" or entero else 6
                         renglones.append(fila[c:c + largo])
                         break
             _leer_arba(renglones, letra, salida)
@@ -720,7 +849,7 @@ def verificar(lectura: Lectura, cuit_cliente: str, periodo: str) -> None:
     if lectura.titular and lectura.titular != cuit_cliente:
         raise ArchivoInvalido(f"es del CUIT {lectura.titular} y esta liquidación es del {cuit_cliente}. No se cargó.")
     # Las recaudaciones bancarias traen la fecha de presentación, que es del mes siguiente.
-    fechas = [c["fecha"] for c in lectura.ventas + lectura.compras]
+    fechas = [c["fecha"] for c in lectura.ventas + lectura.compras + lectura.provincias]
     fechas += [m["fecha"] for m in lectura.movimientos if m["fecha"] and m["tipo"] != "recaudacion"]
     if len(fechas) >= 3 and not any(f.startswith(periodo) for f in fechas):
         meses = sorted({f"{f[5:7]}/{f[:4]}" for f in fechas})
@@ -779,7 +908,9 @@ def _leer(nombre: str, contenido: bytes) -> Lectura:
     if liq and any(normalizar(h).startswith("ventas") for h in hojas):
         return _leer_fo(hojas, liq)
 
+    del_nombre = re.search(r"(?<!\d)(9[0-2]\d)(?!\d)", nombre)
     for filas in hojas.values():
+        _leer_sircar(filas, int(del_nombre[1]) if del_nombre else None, salida)
         for nombres, datos in _tablas(filas):
             _leer_tabla(_firma(nombres), datos, salida)
     if salida.clases:

@@ -11,6 +11,10 @@ export interface JurisdiccionCliente {
   codigo: number;
   coeficiente: number;
   alicuota: number;
+  /** Sin coeficiente hasta la declaración anual: tributa por lo vendido en esa provincia. */
+  nueva?: boolean;
+  /** Desde cuándo, si lo dijo el padrón (AAAA-MM). */
+  alta?: string | null;
 }
 
 /** Responsable Inscripto o Monotributista. */
@@ -96,6 +100,7 @@ export interface TotalesIibb {
 export interface FilaIibb extends TotalesIibb {
   codigo: number;
   nombre: string;
+  nueva: boolean;
 }
 
 export interface Asiento {
@@ -137,7 +142,15 @@ export interface Resultado {
   base: number;
   ventas: TotalLibro;
   compras: TotalLibro;
-  iibb: { filas: FilaIibb[]; total: TotalesIibb };
+  iibb: {
+    filas: FilaIibb[];
+    total: TotalesIibb;
+    /** Lo que se reparte por coeficiente: la base menos las ventas de las jurisdicciones nuevas. */
+    general: number;
+    reparto_ok: boolean;
+    /** Solo si hay una jurisdicción nueva. */
+    por_provincia: { nombre: string; importe: number }[];
+  };
   iva: {
     debito: number;
     credito: number;
@@ -281,6 +294,24 @@ export interface BotSifere {
   detalle: string;
   foto: boolean;
   registro: { hora: string; texto: string }[];
+}
+
+/** Lo que figura en el Padrón Web y no está cargado. */
+export interface JurisdiccionHallada { codigo: number; nombre: string; alta: string }
+
+/** El bot que busca jurisdicciones nuevas en el padrón. */
+export interface BotPadron {
+  activa: boolean;
+  cliente: string;
+  periodo: string;
+  situacion: '' | 'ok' | 'error';
+  detalle: string;
+  paso: string;
+  foto: boolean;
+  cuando: string;
+  nuevas: JurisdiccionHallada[];
+  /** Con alta vieja: ya tienen coeficiente y lo carga la persona. */
+  otras: JurisdiccionHallada[];
 }
 
 export interface PruebaXubio {

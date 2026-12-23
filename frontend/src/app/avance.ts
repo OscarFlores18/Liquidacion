@@ -21,7 +21,7 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
   template: `
     <section class="mf-panel av" aria-labelledby="t-avance">
       <div class="mf-panel-titulo">
-        <h2 id="t-avance">{{ descarga().activa ? 'Bajando los archivos' : conError() ? 'Terminó, con problemas' : 'Terminó la descarga' }}</h2>
+        <h2 id="t-avance">{{ soloSaldo() ? (descarga().activa ? 'Consultando el saldo a favor del mes anterior' : conError() ? 'No se pudo consultar el saldo a favor' : 'Consulta del saldo a favor') : descarga().activa ? 'Bajando los archivos' : conError() ? 'Terminó, con problemas' : 'Terminó la descarga' }}</h2>
         @if (descarga().activa) {
           <span class="mf-sub">Los bots trabajan ocultos, sin abrir Chrome: si un sitio pide algo que tenés que completar vos, se abre. Solo consultan y descargan</span>
           <div class="mf-filtros"><button type="button" class="mf-btn mf-btn-rojo mf-btn-chico" (click)="frenar.emit()">Frenar los bots</button></div>
@@ -32,8 +32,8 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
         <div class="ej-kpi av-ahora"><dt>{{ descarga().activa ? 'Haciendo ahora' : 'Lo último' }}</dt><dd>{{ ahora().que }}<small>{{ ahora().sitio }}</small></dd></div>
         <div class="ej-kpi" [class.av-kpi-error]="conError()"><dt>Con problemas</dt><dd>{{ conError() }}</dd></div>
       </dl>
-      <div class="av-texto"><span class="mf-tenue">Avance de la descarga</span><strong>{{ total() }}%</strong></div>
-      <div class="mf-barra" role="progressbar" [attr.aria-valuenow]="total()" aria-valuemin="0" aria-valuemax="100" aria-label="Avance de la descarga">
+      <div class="av-texto"><span class="mf-tenue">{{ soloSaldo() ? 'Avance de la consulta' : 'Avance de la descarga' }}</span><strong>{{ total() }}%</strong></div>
+      <div class="mf-barra" role="progressbar" [attr.aria-valuenow]="total()" aria-valuemin="0" aria-valuemax="100" [attr.aria-label]="soloSaldo() ? 'Avance de la consulta' : 'Avance de la descarga'">
         <div class="mf-barra-relleno" [style.width.%]="total()"></div>
       </div>
       <ol class="ej-stepper" aria-label="Sitios">
@@ -52,7 +52,7 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
             <span class="ej-etapa-nombre">{{ e.nombre }}</span>
             <span class="ej-etapa-estado">
               @if (e.estado === 'procesando') { <span class="mf-punto mf-latido" aria-hidden="true"></span> }
-              {{ texto[e.estado] }}</span>
+              {{ soloSaldo() && e.estado === 'procesando' ? 'Consultando…' : texto[e.estado] }}</span>
           </li>
         }
       </ol>
@@ -63,6 +63,8 @@ export class Avance {
   readonly descarga = input.required<Descarga>();
   readonly frenar = output<void>();
   protected readonly texto = TEXTO;
+  /** Solo mira un dato: no baja ningún archivo. */
+  protected readonly soloSaldo = computed(() => this.descarga().sitios.every((s) => s.clave === 'sifere'));
 
   protected readonly etapas = computed<Etapa[]>(() =>
     this.descarga().sitios.flatMap((s) => {
