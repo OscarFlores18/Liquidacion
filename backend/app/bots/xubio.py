@@ -240,6 +240,47 @@ def _ventas_por_provincia(page: Page, pedido: Pedido) -> None:
     pedido.bajado(f"Xubio - Ventas por Provincia - {nombre}", datos, "Ventas por Provincia")
 
 
+def leer_posicion(respuesta: str) -> tuple[float, float]:
+    """(saldo técnico, libre disponibilidad) del mes anterior. Lo que está a favor viene en negativo.
+
+    Cada renglón es «categoría,saldo,cuenta,orden,CÓDIGO», separados por punto y coma."""
+    datos = re.search(r"<data><!\[CDATA\[(.*?)\]\]></data>", respuesta, re.S)
+    saldos = {}
+    for renglon in datos[1].split(";") if datos else []:
+        partes = renglon.strip().rsplit(",", 4)
+        if len(partes) == 5 and re.fullmatch(r"-?\d+(\.\d+)?", partes[1]):
+            saldos[partes[4]] = float(partes[1])
+    codigos = ("IVA_SALDO_PERIODO_ANTERIOR", "IVA_SALDO_FAVOR_DISPONIBILIDAD_PERIODO")
+    if not all(c in saldos for c in codigos):
+        raise FalloBot("El informe Posición IVA no trajo los saldos del mes anterior: escribilos a mano en la proyección.")
+    tecnico, libre = (round(max(-saldos[c], 0.0), 2) for c in codigos)
+    return tecnico, libre
+
+
+def _posicion_iva(page: Page, pedido: Pedido) -> None:
+    """Solo lee los saldos a favor con que empieza el mes."""
+    pedido.paso("Abriendo Posición IVA")
+    _menu(page, "/NXV/impuestos/posicion-iva")
+    filtro = page.locator("#FAFWebReportFilterPopupDiv")
+    _esperar_pantalla(page, pedido, filtro, "la Posición IVA")
+    filtro.wait_for(state="visible", timeout=30000)
+    page.wait_for_timeout(1000)
+    mes = str(int(pedido.mes))
+    page.locator("div[name='wdg_p_Mes'] select").select_option(mes)
+    page.locator("div[name='wdg_p_Anio'] input").first.evaluate(
+        """(n, v) => { n.value = v; n.dispatchEvent(new Event('input', {bubbles: true}));
+                       n.dispatchEvent(new Event('change', {bubbles: true})); }""", pedido.anio)
+    page.wait_for_timeout(300)
+    with page.expect_response(lambda r: "/webreport/data" in r.url, timeout=60000) as respuesta:
+        page.locator("a.btnFilterAcep").click(force=True)
+    # Los saldos de otro mes serían peores que ninguno: se mira qué se pidió de verdad.
+    pedido_a_xubio = respuesta.value.request.post_data or ""
+    if not all(re.search(rf'name="{campo}" value="{valor}"', pedido_a_xubio) for campo, valor in (("p_Mes", mes), ("p_Anio", pedido.anio))):
+        raise FalloBot("Xubio no tomó el mes en la Posición IVA: escribí los saldos a mano en la proyección.")
+    pedido.saldos_iva = leer_posicion(respuesta.value.text())
+    pedido.avisar("Leído: saldos de IVA del mes anterior")
+
+
 def _informe(page: Page, pedido: Pedido, href: str, que: str) -> tuple[str, bytes]:
     """Los informes que piden las fechas en un cartel y se exportan desde «Acciones»."""
     _menu(page, href)
@@ -277,3 +318,5 @@ def bajar(pedido: Pedido) -> None:
         pedido.intentar("Ventas por Provincia", page, lambda: _ventas_por_provincia(page, pedido))
         pedido.intentar("Libro IVA Compras", page, lambda: _libro(page, pedido, "Compras"))
         pedido.intentar("Retenciones y Percepciones", page, lambda: _retenciones_y_percepciones(page, pedido))
+        if pedido.iva:
+            pedido.intentar("Posición IVA", page, lambda: _posicion_iva(page, pedido))

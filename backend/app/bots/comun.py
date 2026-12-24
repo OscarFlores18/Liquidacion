@@ -59,6 +59,10 @@ class Pedido:
     problemas: list[str] = field(default_factory=list)
     # DDJJ de IIBB presentadas: {901: {"202609": saldo a favor}}. Negativo si dio a pagar.
     ddjj: dict[int, dict[str, float]] = field(default_factory=dict)
+    # Si liquida IVA: el monotributista no.
+    iva: bool = True
+    # Saldos de IVA a favor del mes anterior, según Xubio: (técnico, libre disponibilidad).
+    saldos_iva: tuple[float, float] | None = None
     # Lo que dice el Padrón Web: {921: (alta, cese)}, con fechas ISO.
     padron: dict[int, tuple[str | None, str | None]] = field(default_factory=dict)
     ultimo_paso: str = ""
@@ -189,7 +193,7 @@ def _atajo_https() -> Iterator[str]:
         servidor.server_close()
 
 
-# Los bots trabajan con Chrome oculto, sin ventana. Si un sitio pide algo a una persona, se vuelve a correr a la vista.
+# Los bots trabajan con Chrome oculto, sin ventana, menos el de la proyección (descargas.py). Si un sitio pide algo a una persona, se vuelve a correr a la vista.
 # Para verlos trabajar siempre: LIQUIDACION_BOT_VISIBLE=1.
 _VISIBLE = os.environ.get("LIQUIDACION_BOT_VISIBLE") == "1"
 

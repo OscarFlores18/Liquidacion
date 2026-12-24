@@ -1,0 +1,227 @@
+import { Component, DestroyRef, computed, effect, inject, input, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { Avance } from './avance';
+import { Api } from './core/api';
+import { CuitPipe, FechaPipe, ImportePipe, PeriodoPipe } from './core/formato';
+import { Descarga, Proyeccion } from './core/modelos';
+import { Planilla } from './core/planilla';
+import { Avisos, CampoImporte, guardarComo } from './core/ui';
+
+/** Cuánto IVA va a pagar el cliente con lo registrado hasta un día del mes. Va aparte: no toca la liquidación. */
+@Component({
+  selector: 'app-pantalla-proyeccion',
+  imports: [Avance, CampoImporte, CuitPipe, FechaPipe, ImportePipe, PeriodoPipe, Planilla, RouterLink],
+  template: `
+    @if (error(); as e) { <div class="mf-aviso mf-aviso-error" role="alert">{{ e }} <a class="lq-link" routerLink="/liquidaciones">Volver a la lista</a></div> }
+    @if (datos(); as d) {
+      <section class="mf-panel ej-cab lq-cab">
+        <div class="ej-cab-fila">
+          <a class="lq-volver" routerLink="/liquidaciones" aria-label="Volver a Liquidaciones" title="Volver a Liquidaciones"><span aria-hidden="true">←</span> Liquidaciones</a>
+          <div class="ej-cab-info">
+            <h2 class="mf-titulo-pantalla">{{ d.cliente }}</h2>
+            <p class="mf-sub"><strong>Proyección de IVA de {{ d.periodo | periodo }}</strong> · CUIT {{ d.cuit | cuit }}</p>
+          </div>
+          <div class="mf-filtros ml-auto">
+            @if (d.cargado) {
+              <button type="button" class="mf-btn mf-btn-suave" title="Trae de nuevo lo de Xubio y SIFERE" [disabled]="ocupada()" (click)="traer()">↻ Actualizar datos</button>
+              <button type="button" class="mf-btn" [disabled]="ocupada()" (click)="bajar(d)">Descargar Excel</button>
+            }
+          </div>
+        </div>
+      </section>
+      <div class="lq-columna py-cuerpo">
+        @if (propia(); as b) {
+          @if (b.activa) { <app-avance [descarga]="b" (frenar)="frenar()" /> }
+          @else if (problemas().length) {
+            <div class="mf-aviso" [class.mf-aviso-error]="fallo()" [class.mf-aviso-alerta]="!fallo()" role="alert"><strong>{{ fallo() ? 'No se pudo traer todo.' : 'Se trajo, con algo para mirar.' }}</strong><ul>@for (p of problemas(); track $index) { <li>{{ p }}</li> }</ul></div>
+          }
+        }
+        @if (!d.cargado) {
+          @if (!propia()?.activa) {
+            <section class="mf-panel py-vacia">
+              <span class="py-vacia-icono" aria-hidden="true">%</span>
+              <h3>Todavía no hay datos de {{ d.periodo | periodo }}</h3>
+              <p>El bot entra a Xubio, trae las ventas, las compras, las percepciones y el saldo de IVA del mes anterior{{ d.sin_sifere ? '' : ', y de SIFERE los saldos a favor de IIBB' }}. Tarda unos dos minutos.</p>
+              <button type="button" class="mf-btn" [disabled]="ocupada()" (click)="traer()">{{ d.sin_sifere ? 'Traer de Xubio' : 'Traer de Xubio y SIFERE' }}</button>
+            </section>
+          }
+        } @else {
+          <section class="py-resumen" aria-label="Resultado" aria-live="polite">
+            <div class="py-cuenta">
+              <div class="py-dato"><span>IVA de las ventas</span><strong>$ {{ d.iva.debito | importe }}</strong><small>{{ d.cantidad.ventas }} comprobantes</small></div>
+              <span class="py-op" aria-label="menos">−</span>
+              <div class="py-dato"><span>IVA de las compras</span><strong>$ {{ d.iva.credito | importe }}</strong><small>{{ d.cantidad.compras }} comprobantes</small></div>
+              <span class="py-op" aria-label="menos">−</span>
+              <div class="py-dato"><span>Ya tiene a favor</span><strong>$ {{ descuentos() | importe }}</strong><small>Saldos anteriores, retenciones y percepciones</small></div>
+              <span class="py-op" aria-label="igual">=</span>
+            </div>
+            <div class="py-total-grande" [class.py-a-favor]="aFavor()">
+              <span>{{ aFavor() ? 'Le queda a favor' : 'Tiene que pagar' }}</span>
+              <strong>$ {{ (aFavor() ? d.a_favor : d.iva.a_pagar) | importe }}</strong>
+              <small>Con datos al {{ d.hasta | fecha }}</small>
+            </div>
+          </section>
+
+          @if (d.faltan.length) { <div class="mf-aviso mf-aviso-alerta">Falta traer {{ d.faltan.join(', ') }}: el resultado no está completo.</div> }
+          @else if (d.vieja) { <div class="mf-aviso mf-aviso-alerta">Lo de Xubio se trajo el {{ d.cargado.slice(0, 10) | fecha }}: lo registrado después no está. Traelo de nuevo para actualizarlo.</div> }
+
+          @if (d.avisos.length) {
+            <div class="mf-aviso mf-aviso-alerta"><strong>Hay algo en Xubio que no se descontó</strong>, porque no dice si es de IVA o de Ingresos Brutos:
+              <ul>@for (a of d.avisos; track $index) { <li>{{ a }}</li> }</ul>
+              Si es de IVA, corregí el concepto en Xubio y tocá «Actualizar datos».</div>
+          }
+          <div class="py-grilla">
+            <div class="lq-columna">
+              <section class="mf-panel" aria-labelledby="t-hasta">
+                <h3 id="t-hasta" class="py-titulo">¿Hasta qué día?</h3>
+                <input class="mf-input w-full" type="date" aria-labelledby="t-hasta" [min]="d.desde" [max]="d.fin" [value]="d.hasta" [disabled]="ocupada()" (change)="elegir($any($event.target))" />
+                <div class="py-dias">
+                  @for (x of dias(); track x.dia) {
+                    <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [class.mf-btn-elegido]="d.hasta === x.dia" [attr.aria-pressed]="d.hasta === x.dia" [disabled]="ocupada()" (click)="cambiar({ hasta: x.dia })">{{ x.nombre }}</button>
+                  }
+                </div>
+              </section>
+
+              <section class="mf-panel" aria-labelledby="t-saldos">
+                <h3 id="t-saldos" class="py-titulo">Saldo de IVA a favor del mes anterior</h3>
+                <div class="py-saldo"><span>1.º párrafo <small>Saldo técnico</small></span>
+                  <app-importe etiqueta="Saldo técnico a favor del mes anterior" [valor]="d.saldo_tecnico" (cambio)="cambiar({ saldo_tecnico: $event })" /></div>
+                <div class="py-saldo"><span>2.º párrafo <small>Libre disponibilidad</small></span>
+                  <app-importe etiqueta="Libre disponibilidad del mes anterior" [valor]="d.saldo_libre" (cambio)="cambiar({ saldo_libre: $event })" /></div>
+                @for (a of avisosSaldo(); track a.origen) {
+                  <div class="py-propuesta">
+                    <strong>{{ a.origen === 'xubio' ? 'Xubio' : 'La liquidación hecha acá' }} dice, de {{ a.periodo | periodo }}:</strong>
+                    <span>1.º párrafo <b>{{ a.saldo_tecnico | importe }}</b></span>
+                    <span>2.º párrafo <b>{{ a.saldo_libre | importe }}</b></span>
+                    @if (!a.completo) { <small>A ese mes le faltan archivos: puede no ser el definitivo.</small> }
+                    @if (a.distinto) { <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [disabled]="ocupada()" [attr.aria-label]="'Usar los saldos de ' + (a.origen === 'xubio' ? 'Xubio' : 'la liquidación')" (click)="cambiar({ saldo_tecnico: a.saldo_tecnico, saldo_libre: a.saldo_libre })">Usar esos saldos</button> }
+                  </div>
+                }
+              </section>
+
+              @if (d.sifere.length) {
+                <section class="mf-panel" aria-labelledby="t-sifere">
+                  <h3 id="t-sifere" class="py-titulo">IIBB a favor del mes anterior</h3>
+                  @for (s of d.sifere; track s.nombre) { <div class="py-saldo"><span>{{ s.nombre }}</span><b>{{ s.importe | importe }}</b></div> }
+                  <p class="mf-ayuda">Según SIFERE. Es informativo: no descuenta IVA.</p>
+                </section>
+              } @else if (d.sin_sifere) { <p class="mf-ayuda px-1">Para ver también el saldo de IIBB de SIFERE falta la clave de ARCA del cliente: se carga en Clientes.</p> }
+            </div>
+
+            <section class="mf-panel py-previa" aria-labelledby="t-previa">
+              <div class="mf-panel-titulo"><h2 id="t-previa">Vista previa</h2><span class="mf-sub">Así le llega al cliente</span></div>
+              <div class="py-mesa"><div class="py-papel" [class.py-cargando]="guardando()"><app-planilla [hoja]="d.hoja" simple ajustar /></div></div>
+            </section>
+          </div>
+        }
+      </div>
+    } @else if (!error()) { <p class="mf-vacio">Cargando…</p> }
+  `,
+})
+export class PantallaProyeccion {
+  readonly id = input.required<string>();
+
+  private readonly api = inject(Api);
+  private readonly avisos = inject(Avisos);
+  protected readonly datos = signal<Proyeccion | null>(null);
+  protected readonly error = signal('');
+  protected readonly guardando = signal(false);
+  private readonly descarga = signal<Descarga | null>(null);
+  protected readonly propia = computed(() => (this.descarga()?.liquidacion === this.id() ? this.descarga() : null));
+  protected readonly ocupada = computed(() => this.guardando() || !!this.descarga()?.activa);
+  protected readonly problemas = computed(() => this.propia()?.sitios.flatMap((s) => (s.problemas.length ? s.problemas : s.estado === 'error' ? [s.detalle] : []).map((p) => `${s.nombre}: ${p}`)) ?? []);
+  protected readonly fallo = computed(() => !!this.propia()?.sitios.some((s) => s.estado === 'error'));
+  /** Los saldos conocidos que no son los que se están usando, o que salen de un mes sin terminar. */
+  protected readonly avisosSaldo = computed(() => {
+    const d = this.datos();
+    return (d?.saldos ?? [])
+      .map((a) => ({ ...a, distinto: Math.abs(a.saldo_tecnico - d!.saldo_tecnico) > 0.005 || Math.abs(a.saldo_libre - d!.saldo_libre) > 0.005 }))
+      .filter((a) => a.distinto || !a.completo);
+  });
+  /** Todo lo que descuenta, además de las compras. */
+  protected readonly descuentos = computed(() => {
+    const i = this.datos()!.iva;
+    return i.tecnico_anterior + i.libre_anterior + i.retenciones + i.percepciones + i.compensaciones;
+  });
+  protected readonly aFavor = computed(() => !this.datos()!.iva.a_pagar && this.datos()!.a_favor > 0);
+  /** Atajos para el día: hoy (si es de ese mes), la quincena y el cierre. */
+  protected readonly dias = computed(() => {
+    const d = this.datos()!, ahora = new Date();
+    const hoy = `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(2, '0')}-${String(ahora.getDate()).padStart(2, '0')}`;
+    return [
+      { nombre: 'Día 15', dia: `${d.periodo}-15` },
+      ...(hoy.startsWith(d.periodo) && hoy !== d.fin && !hoy.endsWith('-15') ? [{ nombre: 'Hoy', dia: hoy }] : []),
+      { nombre: 'Fin de mes', dia: d.fin },
+    ];
+  });
+  private reloj: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    effect(() => void this.abrir(this.id()));
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.reloj));
+  }
+
+  private async abrir(id: string): Promise<void> {
+    try {
+      const [d, b] = await Promise.all([this.api.proyeccion(id), this.api.descarga()]);
+      this.datos.set(d);
+      this.descarga.set(b);
+      this.error.set('');
+      if (b.activa) this.seguir();
+    } catch (e) {
+      this.error.set((e as Error).message);
+    }
+  }
+
+  protected elegir(campo: HTMLInputElement): void {
+    if (campo.value) void this.cambiar({ hasta: campo.value });
+    else campo.value = this.datos()!.hasta;
+  }
+
+  protected cambiar(datos: Partial<Pick<Proyeccion, 'hasta' | 'saldo_tecnico' | 'saldo_libre'>>): Promise<void> {
+    return this.hacer(async () => this.datos.set(await this.api.cambiarProyeccion(this.id(), datos)));
+  }
+
+  protected traer(): Promise<void> {
+    return this.hacer(async () => {
+      this.descarga.set(await this.api.traerProyeccion(this.id()));
+      this.seguir();
+    });
+  }
+
+  protected frenar(): Promise<void> {
+    return this.hacer(async () => this.descarga.set(await this.api.cancelarDescarga()));
+  }
+
+  protected bajar(d: Proyeccion): Promise<void> {
+    return this.hacer(async () => guardarComo(await this.api.proyeccionExcel(d.id), `Proyección IVA ${d.cliente} al ${d.hasta.split('-').reverse().join('-')}.xlsx`));
+  }
+
+  private seguir(): void {
+    clearTimeout(this.reloj);
+    this.reloj = setTimeout(async () => {
+      try {
+        const b = await this.api.descarga();
+        this.descarga.set(b);
+        if (b.activa) return this.seguir();
+        this.datos.set(await this.api.proyeccion(this.id()));
+        if (!this.propia()) return;
+        if (this.fallo()) this.avisos.error('No se pudo traer todo: está explicado arriba.');
+        else if (b.sitios.every((s) => s.estado !== 'cancelado')) this.avisos.listo('Proyección actualizada');
+      } catch (e) {
+        this.avisos.error(e);
+      }
+    }, 1500);
+  }
+
+  private async hacer(tarea: () => Promise<void>): Promise<void> {
+    this.guardando.set(true);
+    try {
+      await tarea();
+    } catch (e) {
+      this.avisos.error(e);
+    } finally {
+      this.guardando.set(false);
+    }
+  }
+}

@@ -9,6 +9,7 @@ build/
 # Datos fiscales y claves: nunca a git
 backend/datos/
 config*.json
+credenciales*.json
 *.xlsx
 *.xls
 *.log

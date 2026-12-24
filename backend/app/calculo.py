@@ -330,6 +330,11 @@ def _iva(liq: dict, ventas: dict, compras: dict, creditos: dict) -> dict:
     }
 
 
+def posicion_iva(liq: dict, ventas: list[dict], compras: list[dict], creditos: dict) -> dict:
+    """La misma cuenta, pero con una parte de los comprobantes: es la que usa la proyección."""
+    return _iva(liq, _totales_libro(ventas), _totales_libro(compras), creditos)
+
+
 # --- Asientos --------------------------------------------------------------------
 
 

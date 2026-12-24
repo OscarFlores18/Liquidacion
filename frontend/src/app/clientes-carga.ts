@@ -38,7 +38,7 @@ const ROTULOS: Record<ClienteLeido['estado'], [string, string]> = {
             <app-zona [titulo]="archivo()?.name ?? 'Soltá acá el Excel de clientes'" [ayuda]="archivo() ? 'Tocá para elegir otro' : 'O tocá para elegirlo: .xlsx, .xls o .csv'"
               tipos=".xlsx,.xlsm,.xls,.csv,.txt,.json" [ocupada]="leyendo()" (archivos)="elegir($event[0])" />
             <p class="mf-ayuda">
-              Una fila por cliente, con Nombre, CUIT, y coeficiente y alícuota de cada jurisdicción.
+              Una fila por cliente: nombre, CUIT, coeficientes, alícuotas y las claves de AGIP, ARBA y ARCA. Entran todos juntos.
               <button type="button" class="mf-btn-link" (click)="bajarModelo()">Descargar Excel modelo</button>
             </p>
           } @else {

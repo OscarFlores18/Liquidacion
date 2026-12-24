@@ -1,4 +1,5 @@
-import { Component, ElementRef, Injectable, booleanAttribute, computed, effect, inject, input, model, output, signal, viewChild } from '@angular/core';
+import { Component, Injectable, booleanAttribute, computed, input, model, output, signal } from '@angular/core';
+import Swal from 'sweetalert2';
 import { escribirNumero, leerNumero } from './formato';
 
 /** Guarda un archivo que llegó de la API con el nombre que corresponde. */
@@ -28,87 +29,92 @@ const POR_QUE: Record<string, string> = {
   FileFailed: 'Windows no pudo escribirlo',
 };
 
-/** Mensajes cortos abajo a la derecha y la pregunta de confirmación. */
+interface Turno {
+  clave: string;
+  /** Un cartelito que se va solo; si no, una ventana que espera respuesta. */
+  corto: boolean;
+  abrir: () => Promise<unknown>;
+}
+
+const BOTONES = { buttonsStyling: false, reverseButtons: true, heightAuto: false, scrollbarPadding: false, topLayer: true } as const;
+
+/**
+ * Todos los avisos y las preguntas de la app, con SweetAlert2.
+ * Muestra de a uno: abrir otro cierra el que está, y una pregunta cerrada así se contestaría sola. Por eso hacen cola.
+ */
 @Injectable({ providedIn: 'root' })
 export class Avisos {
-  readonly lista = signal<{ id: number; texto: string; error: boolean }[]>([]);
-  readonly pregunta = signal<{ titulo: string; texto: string; boton: string; responder: (si: boolean) => void } | null>(null);
-  private siguiente = 0;
+  private cola: Turno[] = [];
+  private actual: Turno | null = null;
 
   constructor() {
-    window.addEventListener(DESCARGA, (e) => this.mostrar(`Se descargó «${(e as CustomEvent).detail.nombre}». Está en la carpeta Descargas.`, false, 7000));
+    window.addEventListener(DESCARGA, (e) => this.corto(`Se descargó «${(e as CustomEvent).detail.nombre}». Está en la carpeta Descargas.`, 7000));
     window.addEventListener(GUARDADO, (e) => {
       const d = (e as CustomEvent<{ ruta?: string; error?: string }>).detail;
-      if (d.ruta) this.mostrar(`Archivo guardado en ${d.ruta}`, false, 9000);
-      else this.mostrar(`No se pudo guardar el archivo${d.error ? `: ${POR_QUE[d.error] ?? 'algo falló al escribirlo'}` : ''}. Probá de nuevo.`, true, 9000);
+      if (d.ruta) this.corto(`Archivo guardado en ${d.ruta}`, 9000);
+      else this.error(`No se pudo guardar el archivo${d.error ? `: ${POR_QUE[d.error] ?? 'algo falló al escribirlo'}` : ''}. Probá de nuevo.`);
     });
+  }
+
+  /** Hay una ventana esperando respuesta. */
+  abierta(): boolean {
+    return !!this.actual && !this.actual.corto;
   }
 
   listo(texto: string): void {
-    this.mostrar(texto, false, 4000);
+    this.corto(texto, 4000);
   }
 
   error(e: unknown): void {
-    this.mostrar(e instanceof Error ? e.message : String(e), true, 9000);
-  }
-
-  cerrar(id: number): void {
-    this.lista.update((l) => l.filter((a) => a.id !== id));
-  }
-
-  confirmar(titulo: string, texto: string, boton: string): Promise<boolean> {
-    return new Promise((resolver) => {
-      this.pregunta.set({
-        titulo, texto, boton,
-        responder: (si) => {
-          this.pregunta.set(null);
-          resolver(si);
-        },
-      });
+    const text = e instanceof Error ? e.message : String(e);
+    this.agregar({
+      clave: text, corto: false,
+      abrir: () => Swal.fire({ ...BOTONES, icon: 'error', titleText: 'Algo no salió bien', text, confirmButtonText: 'Entendido', customClass: { popup: 'lq-swal', confirmButton: 'mf-btn' } }),
     });
   }
 
-  private mostrar(texto: string, error: boolean, ms: number): void {
-    const id = this.siguiente++;
-    this.lista.update((l) => [...l, { id, texto, error }]);
-    setTimeout(() => this.cerrar(id), ms);
+  confirmar(titleText: string, text: string, boton: string): Promise<boolean> {
+    const peligro = /^(Borrar|Descartar|Cortar)/.test(boton);
+    return new Promise((resolver) => this.agregar({
+      clave: '', corto: false,
+      abrir: async () => {
+        const r = await Swal.fire({
+          ...BOTONES, icon: peligro ? 'warning' : 'question', titleText, text, confirmButtonText: boton, showCancelButton: true, cancelButtonText: 'Cancelar', focusCancel: true,
+          customClass: { popup: 'lq-swal', confirmButton: peligro ? 'mf-btn mf-btn-rojo' : 'mf-btn', cancelButton: 'mf-btn mf-btn-suave' },
+        });
+        resolver(r.isConfirmed);
+      },
+    }));
   }
-}
 
-@Component({
-  selector: 'app-avisos',
-  template: `
-    <div class="lq-toasts" aria-live="polite">
-      @for (a of avisos.lista(); track a.id) {
-        <div class="mf-aviso lq-toast" [class.mf-aviso-error]="a.error" [class.mf-aviso-ok]="!a.error" [attr.role]="a.error ? 'alert' : null">
-          <span>{{ a.texto }}</span>
-          <button type="button" class="mf-icono-btn" (click)="avisos.cerrar(a.id)" aria-label="Cerrar el aviso">✕</button>
-        </div>
-      }
-    </div>
-    @if (avisos.pregunta(); as p) {
-      <dialog #dialogo class="mf-dialogo lq-pregunta" aria-labelledby="t-pregunta" (cancel)="p.responder(false)">
-        <h2 id="t-pregunta">{{ p.titulo }}</h2>
-        <p class="mf-sub">{{ p.texto }}</p>
-        <footer>
-          <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" autofocus (click)="p.responder(false)">Cancelar</button>
-          <button type="button" class="mf-btn mf-btn-rojo mf-btn-chico" (click)="p.responder(true)">{{ p.boton }}</button>
-        </footer>
-      </dialog>
+  private corto(titleText: string, timer: number): void {
+    this.agregar({
+      clave: titleText, corto: true,
+      abrir: () => Swal.fire({ toast: true, position: 'bottom-end', icon: 'success', titleText, timer, timerProgressBar: true, showConfirmButton: false, showCloseButton: true, topLayer: true, customClass: { popup: 'lq-swal-corto' } }),
+    });
+  }
+
+  private agregar(t: Turno): void {
+    if (t.clave && [this.actual, ...this.cola].some((x) => x?.clave === t.clave)) return; // el mismo aviso, repetido
+    // Las ventanas pasan antes que los cartelitos.
+    const lugar = t.corto ? -1 : this.cola.findIndex((x) => x.corto);
+    this.cola.splice(lugar < 0 ? this.cola.length : lugar, 0, t);
+    if (this.actual) this.apurar();
+    else void this.seguir();
+  }
+
+  /** Si hay alguien esperando, el cartelito que está a la vista le deja el lugar. */
+  private apurar(): void {
+    const visto = this.actual;
+    if (visto?.corto && this.cola.length) setTimeout(() => this.actual === visto && Swal.close(), this.cola[0].corto ? 1500 : 0);
+  }
+
+  private async seguir(): Promise<void> {
+    while ((this.actual = this.cola.shift() ?? null)) {
+      const cierre = this.actual.abrir();
+      this.apurar();
+      await cierre;
     }
-  `,
-})
-export class PanelAvisos {
-  protected readonly avisos = inject(Avisos);
-  // showModal encierra el foco adentro y cierra con Escape.
-  private readonly dialogo = viewChild<ElementRef<HTMLDialogElement>>('dialogo');
-
-  constructor() {
-    // Con un efecto se abre siempre, también si la pregunta no viene de un clic (la hace un bot al frenar).
-    effect(() => {
-      const d = this.dialogo()?.nativeElement;
-      if (d && !d.open) d.showModal();
-    });
   }
 }
 

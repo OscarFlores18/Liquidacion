@@ -1139,6 +1139,12 @@ def test_sifere_pregunta_antes_de_cortar_una_sesion(monkeypatch):
     assert correr(True)["situacion"] == "ok"
     assert pedidos == [(False, True, False, ["percepciones"]), (False, True, True, ["percepciones"])]
     assert api.post("/api/deducciones/2026-11/uno/sifere/presentar", json={}).status_code == 400
+    assert api.post("/api/deducciones/2026-11/uno/sifere/probar", json={"cortar": True}).status_code == 200
+    for _ in range(100):
+        if len(pedidos) == 3:
+            break
+        time.sleep(0.02)
+    assert pedidos[2][:2] == (False, False)  # La prueba también trabaja oculta: queda la captura.
 
 
 def test_el_resultado_de_importar_en_sifere():
@@ -1147,3 +1153,41 @@ def test_el_resultado_de_importar_en_sifere():
     texto = "Resultados de la importación del lote 1\nCantidad de registros en el lote:\t9\nCantidad insertados:\t7\nCantidad con error NO insertados:\t2\nCerrar"
     assert resultado(texto) == (7, 2)
     assert resultado("Cargando") is None
+
+
+def test_muchos_clientes_con_claves_y_otras_provincias(aislado):
+    def cuit_valido(n):
+        base = f"30{70000000 + n}"
+        resto = (11 - sum(int(d) * p for d, p in zip(base, (5, 4, 3, 2, 7, 6, 5, 4, 3, 2))) % 11) % 11
+        return base + str(resto) if resto < 10 else None
+
+    cuits = [c for n in range(80) if (c := cuit_valido(n))][:60]
+    wb = openpyxl.load_workbook(io.BytesIO(api.get("/api/clientes/modelo").content))
+    h, otras = wb["Clientes"], wb["Otras jurisdicciones"]
+    titulos = [c.value for c in h[1]]
+    for i, cuit in enumerate(cuits):
+        datos = {"Nombre": f"CLIENTE {i}", "CUIT": cuit, "SIRTAC": "Sí", "CABA coeficiente": 0.6, "CABA alícuota %": 3, "Buenos Aires coeficiente": 0.3, "Buenos Aires alícuota %": 1.5}
+        datos |= {f"{s} {que}": "20-12345678-6" if que == "usuario" else f"{s}-{i}" for s in ("AGIP", "ARBA", "ARCA") for que in ("usuario", "clave")}
+        for titulo, valor in datos.items():
+            h.cell(i + 2, titulos.index(titulo) + 1).value = valor
+        for col, valor in enumerate((cuit, "Córdoba", 0.1, 4), 1):
+            otras.cell(i + 2, col).value = valor
+    r = traer(archivo=("clientes.xlsx", a_bytes(wb)), guardar=True)
+    # La hoja «Ejemplo» no se carga.
+    assert len(r["clientes"]) == 60 and {(c["estado"], c["error"], len(c["avisos"])) for c in r["clientes"]} == {("nuevo", None, 0)}
+    assert coeficientes(r["clientes"][0]) == {901: (0.6, 3), 902: (0.3, 1.5), 904: (0.1, 4)}
+    guardados = api.get("/api/clientes").json()["clientes"]
+    assert len(guardados) == 60 and all(c["sirtac"] and all(k["cargada"] for k in c["claves"].values()) for c in guardados)
+    assert {f"ARBA-{i}" for i in range(60)} <= set(aislado.values())
+    # El modelo trae los usuarios, nunca las claves; subirlo igual no cambia nada ni borra SIRTAC.
+    vuelta = api.get("/api/clientes/modelo").content
+    escrito = {c.value for hoja in openpyxl.load_workbook(io.BytesIO(vuelta)) if hoja.title != "Ejemplo" for fila in hoja for c in fila}
+    assert "20-12345678-6" in escrito and not escrito & {f"ARBA-{i}" for i in range(60)}
+    assert {c["estado"] for c in traer(archivo=("m.xlsx", vuelta))["clientes"]} == {"igual"}
+
+
+def test_un_excel_sin_sirtac_no_lo_borra():
+    api.post("/api/clientes", json={"nombre": "UNO SRL", "cuit": "30712345671", "sirtac": True, "jurisdicciones": [{"codigo": 901, "coeficiente": 1, "alicuota": 3}]})
+    traer(texto="UNO SRL, CUIT 30-71234567-1, CABA 1 al 4%", guardar=True)
+    c = api.get("/api/clientes").json()["clientes"][0]
+    assert c["sirtac"] and c["jurisdicciones"][0]["alicuota"] == 4

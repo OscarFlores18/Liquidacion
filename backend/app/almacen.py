@@ -72,6 +72,11 @@ def borrar_cliente(id_: str) -> None:
         cliente(id_)
         if any(r["cliente_id"] == id_ for r in liquidaciones()):
             raise ValueError("El cliente tiene liquidaciones: borralas primero.")
+        suyas = [p for p in proyecciones() if p["cliente_id"] == id_]
+        if any(p["archivos"] for p in suyas):
+            raise ValueError("El cliente tiene proyecciones de IVA: borralas primero, en Liquidaciones.")
+        for p in suyas:  # se abrieron, pero nunca se trajo nada
+            borrar_liquidacion(p["id"])
         _escribir(DATOS / "clientes.json", [c for c in clientes() if c["id"] != id_])
 
 
@@ -79,9 +84,11 @@ def borrar_cliente(id_: str) -> None:
 
 
 def _ruta(id_: str) -> Path:
-    if not re.fullmatch(r"[0-9a-f]{10}_\d{4}-\d{2}", id_):
+    m = re.fullmatch(r"(proy_)?[0-9a-f]{10}_\d{4}-\d{2}", id_)
+    if not m:
         raise NoExiste("La liquidación no existe.")
-    return DATOS / "liquidaciones" / f"{id_}.json"
+    # Las proyecciones se guardan igual que una liquidación, pero aparte: no son el mes liquidado.
+    return DATOS / ("proyecciones" if m[1] else "liquidaciones") / f"{id_}.json"
 
 
 def liquidacion(id_: str) -> dict:
@@ -169,6 +176,10 @@ def rearmar_liquidacion(id_: str) -> dict:
         for campo in ("cliente", "categoria", "sirtac", "jurisdicciones", "transporte", "iva"):
             liq[campo] = limpia[campo]
         return guardar_liquidacion(liq)
+
+
+def proyecciones() -> list[dict]:
+    return [p for ruta in (DATOS / "proyecciones").glob("*.json") if (p := _leer(ruta, None))]
 
 
 def liquidaciones() -> list[dict]:
@@ -302,6 +313,25 @@ def aplicar_ddjj(liq: dict, ddjj: dict[int, dict[str, float]]) -> tuple[list[str
     return hecho, problemas
 
 
+def aplicar_saldos_iva(liq: dict, tecnico: float, libre: float) -> list[str]:
+    """Guarda los saldos de IVA que dice Xubio. Pasan a la cuenta solo si no hay otros mejores:
+    ni los del mes anterior liquidado acá ni unos escritos a mano. Si no, la proyección los ofrece."""
+    antes, iva = liq.get("iva_xubio") or {"saldo_tecnico": 0.0, "saldo_libre": 0.0}, liq["iva"]
+    nuevos = {"saldo_tecnico": tecnico, "saldo_libre": libre}
+    liq["iva_xubio"] = {**nuevos, "consultado": datetime.now().isoformat(timespec="seconds")}
+    if liq["id"].startswith("proy_"):
+        # La proyección arranca del saldo que dice Xubio, salvo que la persona haya puesto o elegido otro.
+        if liq.get("saldos_a_mano"):
+            return ["saldos de IVA del mes anterior (quedaron los que elegiste)"]
+        iva.update(nuevos)
+        return [f"saldos de IVA del mes anterior: técnico {calculo.pesos(calculo.dec(tecnico))} y libre disponibilidad {calculo.pesos(calculo.dec(libre))}"]
+    a_mano = any(abs(float(iva.get(k) or 0) - antes[k]) > 0.005 for k in nuevos)
+    if a_mano or saldos_del_mes_anterior(liq["cliente_id"], liq["periodo"]):
+        return ["saldos de IVA del mes anterior (para comparar en la proyección)"]
+    iva.update(nuevos)
+    return [f"saldos de IVA del mes anterior: técnico {calculo.pesos(calculo.dec(tecnico))} y libre disponibilidad {calculo.pesos(calculo.dec(libre))}"]
+
+
 def faltan_del_padron(jurisdicciones: list[dict], padron: dict[int, tuple[str | None, str | None]], periodo: str) -> tuple[list[dict], list[dict]]:
     """(nuevas, otras) que figuran en el Padrón Web y no están cargadas. `padron`: {921: (alta, cese)}.
 
@@ -345,9 +375,9 @@ def aplicar_padron(liq: dict, padron: dict[int, tuple[str | None, str | None]]) 
 
 
 def aplicar_papel(liq: dict, papel: dict) -> dict:
-    # La planilla no dice lo que se le suma o resta al impuesto: se conserva lo que ya estaba.
+    # Lo que se le suma o resta al impuesto: manda lo que ya estaba, que dice también sobre qué y por qué.
     antes = {int(j["codigo"]): j.get("variables") for j in liq["jurisdicciones"]}
-    papel = {**papel, "jurisdicciones": [{**j, "variables": antes.get(int(j["codigo"]))} for j in papel["jurisdicciones"]]}
+    papel = {**papel, "jurisdicciones": [{**j, "variables": j.get("variables") if antes.get(int(j["codigo"])) is None else antes[int(j["codigo"])]} for j in papel["jurisdicciones"]]}
     for campo in ("jurisdicciones", "transporte", "iva", "vencimiento"):
         liq[campo] = papel[campo]
     return liq

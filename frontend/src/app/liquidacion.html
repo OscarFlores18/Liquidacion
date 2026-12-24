@@ -61,7 +61,7 @@
 @if (paso() !== 'archivos' && !comparando() && !faltan().length && l.resultado.iibb.avisos_impuesto.length) {
   <div class="mf-aviso">
     @for (t of l.resultado.iibb.avisos_impuesto; track t) { <p><strong>{{ t }}</strong></p> }
-    <p>En el Excel no se detalla: ya está descontado o sumado en la columna IMPUESTO de la hoja Liq.</p>
+    <p>En la hoja Liq, la columna IMPUESTO ya lo incluye. Lo que cargaste vos figura además en la columna VARIABLE.</p>
   </div>
 }
 @if (paso() !== 'archivos' && faltan().length) {

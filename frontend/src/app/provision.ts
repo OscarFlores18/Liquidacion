@@ -443,7 +443,7 @@ export class PantallaProvision {
       if (!si) return;
     } else if (tarea === 'probar') {
       const si = await this.avisos.confirmar(`¿Probar la carga en Xubio de ${quienes}?`,
-        `Se abre Chrome para que veas cómo el bot entra a Xubio y llena el asiento con fecha ${this.ultimoDia()}. No se guarda nada: es para ver cómo queda.`, 'Probar');
+        `El bot entra a Xubio y llena el asiento con fecha ${this.ultimoDia()}, sin guardarlo. Al terminar queda la captura para que veas cómo quedó.`, 'Probar');
       if (!si) return;
     }
     try {

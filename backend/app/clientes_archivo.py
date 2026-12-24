@@ -36,6 +36,7 @@ _CAMPOS = {
     "nombre": ("nombre", "cliente", "razon social", "empresa", "denominacion", "nombre del cliente", "nombre o razon social"),
     "cuit": ("cuit", "cuit cliente", "cuit del cliente", "cuit empresa", "cuit de la empresa", "cuit representado", "n cuit", "nro cuit"),
     "categoria": ("categoria", "condicion", "condicion iva", "condicion frente al iva"),
+    "sirtac": ("sirtac", "tiene sirtac"),
     "jurisdiccion": ("jurisdiccion", "provincia"),
     "coeficiente": ("coeficiente", "coef", "coeficiente unificado"),
     "alicuota": ("alicuota", "alicuota iibb"),
@@ -99,7 +100,7 @@ def _categoria(texto) -> str | None:
 
 
 def _nuevo(renglon: str) -> dict:
-    return {"renglon": renglon, "nombre": "", "cuit": "", "categoria": None, "jurisdicciones": {}, "claves": {}, "avisos": []}
+    return {"renglon": renglon, "nombre": "", "cuit": "", "categoria": None, "sirtac": None, "jurisdicciones": {}, "claves": {}, "avisos": []}
 
 
 def _poner(c: dict, campo: tuple[str, object], valor) -> None:
@@ -114,11 +115,18 @@ def _poner(c: dict, campo: tuple[str, object], valor) -> None:
         c["categoria"] = _categoria(texto)
         if not c["categoria"]:
             c["avisos"].append(f"No se entendió la categoría «{texto}».")
+    elif que == "sirtac":
+        c["sirtac"] = {"si": True, "s": True, "x": True, "1": True, "true": True, "no": False, "n": False, "0": False, "false": False}.get(normalizar(texto))
+        if c["sirtac"] is None:
+            c["avisos"].append(f"SIRTAC: «{texto}» tiene que ser Sí o No.")
     elif que in ("usuario", "clave"):
         if isinstance(valor, float) and valor == int(valor):
             texto = str(int(valor))
         c["claves"].setdefault(cual, {})[que] = texto
     elif que in ("coeficiente", "alicuota"):
+        if que == "coeficiente" and normalizar(texto) in ("nueva", "nuevo"):
+            c["jurisdicciones"].setdefault(cual, {}).update(coeficiente=0.0, nueva=True)
+            return
         n = _coeficiente(valor) if que == "coeficiente" else _numero(valor)
         if n is None:
             c["avisos"].append(f"{'Coeficiente' if que == 'coeficiente' else 'Alícuota'} de {JURISDICCIONES[cual]}: «{texto}» no es un número.")
@@ -314,6 +322,7 @@ def _sumar(a: dict, b: dict) -> None:
     """Pasa a `a` lo que trae `b`, que es del mismo cliente."""
     for campo in ("nombre", "cuit", "categoria"):
         a[campo] = a[campo] or b[campo]
+    a["sirtac"] = b["sirtac"] if a["sirtac"] is None else a["sirtac"]
     for campo in ("jurisdicciones", "claves"):
         for clave, datos in b[campo].items():
             a[campo].setdefault(clave, {}).update(datos)
@@ -348,6 +357,13 @@ def leer(nombre: str, contenido: bytes | None, texto: str = "") -> tuple[list[di
                 clientes, avisos = _de_planilla(filas, inicio)
                 if not clientes:
                     raise ArchivoInvalido("La planilla está vacía: completá una fila por cliente.")
+                # Las demás provincias van en otra hoja del modelo, una por fila.
+                otras = hojas.get(OTRAS, [])
+                if filas is not otras and (inicio := _encabezado(otras)) is not None:
+                    mas, dudas = _de_planilla(otras, inicio)
+                    for c in mas:
+                        c["renglon"] = f"Hoja «{OTRAS}», {c['renglon'].lower()}"
+                    clientes, avisos = clientes + mas, avisos + dudas
                 return _juntar(clientes), avisos
         if contenido[:4] == b"PK\x03\x04" or contenido[:4] == b"\xd0\xcf\x11\xe0":
             raise ArchivoInvalido("No se encontraron las columnas Nombre y CUIT. Podés bajar el Excel modelo y completarlo.")
@@ -388,15 +404,17 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
                 alicuota = ALICUOTA_HABITUAL.get(codigo, 0.0)
                 avisos.append(f"Sin alícuota de {JURISDICCIONES[codigo]}: queda en {_n(alicuota)} %.")
             # Una jurisdicción nueva sigue siéndolo hasta que el archivo le traiga un coeficiente.
-            sigue = anteriores.get(codigo, {}).get("nueva") and not j["coeficiente"]
+            sigue = j.get("nueva") or anteriores.get(codigo, {}).get("nueva") and not j["coeficiente"]
             filas.append({"codigo": codigo, "coeficiente": j["coeficiente"], "alicuota": alicuota}
-                         | ({k: anteriores[codigo].get(k) for k in ("nueva", "alta")} if sigue else {})
+                         | ({"nueva": True, "alta": anteriores.get(codigo, {}).get("alta")} if sigue else {})
                          | {k: v for k, v in anteriores.get(codigo, {}).items() if k == "variables"})
     else:
         base = anteriores or {c: {"codigo": c, "coeficiente": 0.0, "alicuota": a} for c, a in ALICUOTA_HABITUAL.items()}
         filas = [{**j, **{k: v for k, v in traido["jurisdicciones"].get(c, {}).items() if k == "alicuota"}} for c, j in sorted(base.items())]
     suma = round(sum(j["coeficiente"] for j in filas), 6)
-    if not suma:
+    if filas and all(j.get("nueva") for j in filas):
+        pass  # Todas recién abiertas: todavía no hay coeficientes.
+    elif not suma:
         avisos.append("Faltan los coeficientes.")
     elif suma != 1:
         avisos.append(f"Los coeficientes suman {_n(suma)} y tienen que sumar 1.")
@@ -404,6 +422,7 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
         "nombre": traido["nombre"] or (previo["nombre"] if previo else ""),
         "cuit": traido["cuit"] or (previo["cuit"] if previo else ""),
         "categoria": traido["categoria"] or (previo.get("categoria", "ri") if previo else "ri"),
+        "sirtac": bool(previo and previo.get("sirtac")) if traido.get("sirtac") is None else traido["sirtac"],
         "jurisdicciones": filas,
     }, avisos
 
@@ -414,6 +433,8 @@ def diferencias(previo: dict, datos: dict) -> list[str]:
         cambios.append(f"Nombre: antes «{previo['nombre']}»")
     if previo.get("categoria", "ri") != datos["categoria"]:
         cambios.append("Pasa a " + ("Monotributista" if datos["categoria"] == "mono" else "Responsable Inscripto"))
+    if bool(previo.get("sirtac")) != datos["sirtac"]:
+        cambios.append("Pasa a tener SIRTAC" if datos["sirtac"] else "Deja de tener SIRTAC")
     antes, ahora = ({j["codigo"]: j for j in d["jurisdicciones"]} for d in (previo, datos))
     for codigo in sorted(antes.keys() | ahora.keys()):
         nombre = JURISDICCIONES[codigo]
@@ -422,6 +443,8 @@ def diferencias(previo: dict, datos: dict) -> list[str]:
         elif codigo not in antes:
             cambios.append(f"Se agrega {nombre}")
         else:
+            if bool(antes[codigo].get("nueva")) != bool(ahora[codigo].get("nueva")):
+                cambios.append(f"{nombre}: {'pasa a ser nueva' if ahora[codigo].get('nueva') else 'deja de ser nueva'}")
             for campo, rotulo in (("coeficiente", "coeficiente"), ("alicuota", "alícuota")):
                 if abs(antes[codigo][campo] - ahora[codigo][campo]) > 1e-9:
                     cambios.append(f"{nombre}, {rotulo}: {_n(antes[codigo][campo])} → {_n(ahora[codigo][campo])}")
@@ -430,59 +453,110 @@ def diferencias(previo: dict, datos: dict) -> list[str]:
 
 # --- Excel modelo ------------------------------------------------------------------------
 
+OTRAS = "Otras jurisdicciones"
+_FILAS = 1000  # Hasta dónde llegan los formatos y las listas.
 _AYUDA = [
     ("Columna", "Qué va"),
-    ("Nombre", "Igual que figura en Xubio."),
+    ("Nombre", "Igual que figura en Xubio. Una fila por cliente."),
     ("CUIT", "El del cliente, con o sin guiones. Si ya está cargado, se actualizan sus datos."),
     ("Categoría", "Responsable Inscripto o Monotributista. Vacío: Responsable Inscripto."),
-    ("Coeficiente", "Uno por jurisdicción. Entre todos suman 1. Ejemplo: 0,6 y 0,4."),
+    ("SIRTAC", "Sí, si le hacen retenciones de tarjetas. Vacío: queda como está."),
+    ("Coeficiente", "Uno por jurisdicción. Entre todos suman 1. Ejemplo: 0,6 y 0,4. Si es una provincia recién abierta: Nueva."),
     ("Alícuota %", "La de Ingresos Brutos. Ejemplo: 3 para el 3 %."),
-    ("Otra jurisdicción", "Agregar dos columnas con su nombre: «Córdoba coeficiente» y «Córdoba alícuota %»."),
-    ("Usuario y clave", "Opcionales, los usan los bots. El usuario es el CUIT con el que se entra al sitio."),
-    ("Claves", "En la planilla quedan a la vista. Después de cargarla conviene borrarlas o borrar el archivo."),
+    ("Otras provincias", f"En la hoja «{OTRAS}»: una fila por provincia, repitiendo el CUIT del cliente."),
+    ("Usuario y clave", "Los usan los bots. El usuario es el CUIT con el que se entra al sitio, que puede ser el de otra persona. Hacen falta los dos."),
+    ("Clave vacía", "Queda la que ya estaba guardada."),
+    ("Xubio", "No va acá: es una sola para todo el estudio y se carga en la página, en Clientes."),
+    ("Importante", "En la planilla las claves quedan a la vista. Después de cargarla, borrá el archivo."),
+]
+# Datos inventados: la hoja «Ejemplo» no se carga.
+_EJEMPLO = [
+    {"nombre": "EMPRESA EJEMPLO SRL", "cuit": "30712345671", "sirtac": True,
+     "jurisdicciones": [{"codigo": 901, "coeficiente": 0.6, "alicuota": 3}, {"codigo": 902, "coeficiente": 0.4, "alicuota": 1.5}],
+     "claves": {s: {"usuario": "20123456786", "clave": f"clave-de-{s}"} for s in SISTEMAS}},
+    {"nombre": "OTRA EMPRESA SA", "cuit": "30500000015", "jurisdicciones": [{"codigo": 901, "coeficiente": 1, "alicuota": 3}],
+     "claves": {s: {"usuario": "27123456780", "clave": f"clave-de-{s}"} for s in ("agip", "arca")}},
 ]
 
 
-def modelo(clientes: list[dict]) -> bytes:
-    """La planilla para completar. Viene con los clientes ya cargados, sin claves."""
-    codigos = sorted({901, 902} | {j["codigo"] for c in clientes for j in c["jurisdicciones"]})
-    titulos = ["Nombre", "CUIT", "Categoría"]
+def _con_guiones(cuit: str) -> str:
+    return f"{cuit[:2]}-{cuit[2:10]}-{cuit[10:]}" if len(cuit) == 11 and cuit.isdigit() else cuit
+
+
+def _titulos(hoja, congelar: str) -> None:
+    hoja.row_dimensions[1].height = 32
+    hoja.freeze_panes = congelar
+    for celda in hoja[1]:
+        if celda.value:
+            celda.font = Font(bold=True, color="FFFFFF")
+            celda.fill = PatternFill("solid", fgColor="1B2F57")
+            celda.alignment = Alignment(vertical="center", wrap_text=True)
+
+
+def _lista(hoja, columna: str, formula: str) -> None:
+    lista = DataValidation(type="list", formula1=formula, allow_blank=True)
+    lista.add(f"{columna}2:{columna}{_FILAS}")
+    hoja.add_data_validation(lista)
+
+
+def _hoja_clientes(hoja, clientes: list[dict], codigos: list[int], filas: int) -> None:
+    titulos = ["Nombre", "CUIT", "Categoría", "SIRTAC"]
     for codigo in codigos:
         titulos += [f"{JURISDICCIONES[codigo]} coeficiente", f"{JURISDICCIONES[codigo]} alícuota %"]
     for s in SISTEMAS:
         titulos += [f"{s.upper()} usuario", f"{s.upper()} clave"]
-    libro = openpyxl.Workbook()
-    hoja = libro.active
-    hoja.title = "Clientes"
     hoja.append(titulos)
     for c in clientes:
         por_codigo = {j["codigo"]: j for j in c["jurisdicciones"]}
-        fila = [c["nombre"], f"{c['cuit'][:2]}-{c['cuit'][2:10]}-{c['cuit'][10:]}",
-                "Monotributista" if c.get("categoria") == "mono" else "Responsable Inscripto"]
+        fila = [c["nombre"], _con_guiones(c["cuit"]),
+                "Monotributista" if c.get("categoria") == "mono" else "Responsable Inscripto", "Sí" if c.get("sirtac") else "No"]
         for codigo in codigos:
             j = por_codigo.get(codigo, {})
-            fila += [j.get("coeficiente"), j.get("alicuota")]
+            fila += ["Nueva" if j.get("nueva") else j.get("coeficiente"), j.get("alicuota")]
+        for s in SISTEMAS:
+            cuenta = (c.get("claves") or {}).get(s, {})
+            fila += [_con_guiones(cuenta.get("usuario") or "") or None, cuenta.get("clave")]
         hoja.append(fila)
-        hoja.cell(hoja.max_row, 1).data_type = "s"  # Un nombre que empieza con «=» no es una fórmula.
+        for celda in hoja[hoja.max_row]:
+            if isinstance(celda.value, str):
+                celda.data_type = "s"  # Un nombre que empieza con «=» no es una fórmula.
+    _titulos(hoja, "B2")
+    for i, titulo in enumerate(titulos, 1):
+        hoja.column_dimensions[get_column_letter(i)].width = 40 if i == 1 else 24 if i == 3 else 10 if i == 4 else 17 if i == 2 or i > 4 + 2 * len(codigos) else 14
+        formato = "0.0000" if titulo.endswith("coeficiente") else "0.00" if titulo.endswith("%") else "@"
+        for n in range(2, max(hoja.max_row, filas) + 1):
+            hoja.cell(n, i).number_format = formato
+    _lista(hoja, "C", '"Responsable Inscripto,Monotributista"')
+    _lista(hoja, "D", '"Sí,No"')
+
+
+def modelo(clientes: list[dict]) -> bytes:
+    """La planilla para completar. Viene con los clientes ya cargados y sus usuarios, sin claves."""
+    codigos = sorted({901, 902} | {j["codigo"] for c in clientes for j in c["jurisdicciones"]})
+    libro = openpyxl.Workbook()
+    hoja = libro.active
+    hoja.title = "Clientes"
+    _hoja_clientes(hoja, clientes, codigos, _FILAS)
+    otras = libro.create_sheet(OTRAS)
+    otras.append(["CUIT", "Jurisdicción", "Coeficiente", "Alícuota %"])
+    _titulos(otras, "A2")
+    for letra, ancho, formato in (("A", 17, "@"), ("B", 24, "@"), ("C", 14, "0.0000"), ("D", 14, "0.00")):
+        otras.column_dimensions[letra].width = ancho
+        for n in range(2, _FILAS + 1):
+            otras[f"{letra}{n}"].number_format = formato
     ayuda = libro.create_sheet("Cómo se completa")
     for fila in _AYUDA:
         ayuda.append(fila)
-    ayuda.column_dimensions["A"].width, ayuda.column_dimensions["B"].width = 22, 95
-    for h in (hoja, ayuda):
-        h.row_dimensions[1].height = 32
-        h.freeze_panes = "B2" if h is hoja else "A2"
-        for celda in h[1]:
-            celda.font = Font(bold=True, color="FFFFFF")
-            celda.fill = PatternFill("solid", fgColor="1B2F57")
-            celda.alignment = Alignment(vertical="center", wrap_text=True)
-    for i, titulo in enumerate(titulos, 1):
-        hoja.column_dimensions[get_column_letter(i)].width = 40 if i == 1 else 24 if i == 3 else 17 if i == 2 or i > 3 + 2 * len(codigos) else 14
-        formato = "0.0000" if titulo.endswith("coeficiente") else "0.00" if titulo.endswith("%") else "@"
-        for n in range(2, max(hoja.max_row, 200) + 1):
-            hoja.cell(n, i).number_format = formato
-    lista = DataValidation(type="list", formula1='"Responsable Inscripto,Monotributista"', allow_blank=True)
-    lista.add("C2:C200")
-    hoja.add_data_validation(lista)
+    ayuda["D1"] = "Jurisdicciones"
+    for n, nombre in enumerate(JURISDICCIONES.values(), 2):
+        ayuda[f"D{n}"] = nombre
+    _titulos(ayuda, "A2")
+    for letra, ancho in (("A", 22), ("B", 95), ("D", 24)):
+        ayuda.column_dimensions[letra].width = ancho
+    for (celda,) in ayuda.iter_rows(min_row=2, max_row=len(_AYUDA), min_col=2, max_col=2):
+        celda.alignment = Alignment(vertical="top", wrap_text=True)
+    _lista(otras, "B", f"'{ayuda.title}'!$D$2:$D${len(JURISDICCIONES) + 1}")
+    _hoja_clientes(libro.create_sheet("Ejemplo"), _EJEMPLO, [901, 902], 3)
     salida = io.BytesIO()
     libro.save(salida)
     return salida.getvalue()

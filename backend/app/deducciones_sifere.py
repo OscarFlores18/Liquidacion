@@ -65,7 +65,7 @@ def iniciar(tarea: str, periodo: str, cliente_id: str, cortar: bool = False) -> 
         _foto.clear()
         _estado.update(activa=True, tarea=tarea, periodo=periodo, cliente=cliente_id, situacion="", detalle="", foto=False, registro=[])
     pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=periodo, usuario=cuenta[0], clave=cuenta[1],
-                    avisar=_anotar, cancelar=_cancelar, visible=tarea == "probar")  # La prueba es para ver el recorrido.
+                    avisar=_anotar, cancelar=_cancelar)
     threading.Thread(target=_correr, args=(tarea, pedido, lista, cortar), daemon=True).start()
 
 

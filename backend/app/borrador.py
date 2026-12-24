@@ -73,6 +73,17 @@ ESTILOS: dict[str, dict] = {
     "ptotal": {"fill": PatternFill("solid", start_color="D6DCE4")},
     "ptotalc": {"fill": PatternFill("solid", start_color="D6DCE4"), "alignment": _CENTRO},
     "lderecha": {"border": Border(right=_FINO)},
+    # Proyección de IVA, la hoja que recibe el cliente.
+    "ytitulo": {"font": Font(bold=True, size=20, color="1B2F57"), "alignment": _CENTRO},
+    "yrotulo": {"font": Font(size=10, color="556274")},
+    "ydato": {"font": Font(bold=True, size=11)},
+    "yseccion": {"font": Font(bold=True, size=11, color="FFFFFF"), "fill": PatternFill("solid", start_color="1B2F57")},
+    "yfila": {"border": Border(bottom=Side(style="thin", color="D5DEEE"))},
+    "ysub": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EAF0FB")},
+    "ytotal": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="1D4ED8"), "alignment": Alignment(vertical="center")},
+    "yfavor": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="276749"), "alignment": Alignment(vertical="center")},
+    "ynota": {"font": Font(italic=True, size=9, color="556274")},
+    "yfalta": {"font": Font(bold=True, size=9, color="9B2C2C")},
     # La tabla de la hoja «Sirtac», como la muestra SIFERE.
     "stcab": {"font": Font(bold=True, size=10), "alignment": _CENTRO, "border": _CAJA},
     "sttotal": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EEECE1"), "border": _CAJA},
@@ -112,9 +123,33 @@ class Hoja:
         f2, c2 = _pos(hasta) if hasta else (fila, col)
         self.celdas[fila, col] = Celda(valor, estilo, formato, c2 - col + 1, f2 - fila + 1, texto)
 
+    def insertar_columna(self, n: int, ancho: float) -> None:
+        """Como «Insertar columna» de Excel: corre lo que está a la derecha y las fórmulas que lo miran."""
+        def ref(m: re.Match) -> str:
+            h1, h2, c1, f1, c2, f2 = m.groups()
+            if h1 or h2:  # es de otra hoja: no se corre
+                return m[0]
+            return ":".join(f"{_correr(c, n)}{f}" for c, f in ((c1, f1), (c2, f2)) if c)
+
+        celdas = {}
+        for (f, c), x in self.celdas.items():
+            if c < n < c + x.columnas:
+                x.columnas += 1
+            if not x.texto and isinstance(x.valor, str) and x.valor.startswith("="):
+                x.valor = '"'.join(p if i % 2 else _REF.sub(ref, p) for i, p in enumerate(x.valor.split('"')))
+            celdas[f, c + (c >= n)] = x
+        self.celdas = celdas
+        self.marcos = [_REF.sub(ref, m) for m in self.marcos]
+        self.anchos.insert(n - 1, ancho)
+
     @property
     def alto(self) -> int:
         return max(f + c.filas - 1 for (f, _), c in self.celdas.items())
+
+
+def _correr(letra: str, n: int) -> str:
+    c = column_index_from_string(letra)
+    return get_column_letter(c + (c >= n))
 
 
 def _pos(ref: str) -> tuple[int, int]:

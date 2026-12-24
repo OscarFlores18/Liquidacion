@@ -723,8 +723,35 @@ def _leer_sirtac(filas: list[list], salida: Lectura) -> None:
 # --- Papel de trabajo FO 04-03 --------------------------------------------------------
 
 
+def con_variable(liq: list[list]) -> bool:
+    """Si la hoja «Liq» trae la columna VARIABLE, entre IMPUESTO y RETENCIONES."""
+    return any(len(f) > 9 and normalizar(f[0]) == "jurisdiccion" and normalizar(f[9]) == "variable" for f in liq)
+
+
+def sin_variable(liq: list[list]) -> list[list]:
+    """La hoja con las columnas de siempre."""
+    return [f[:9] + f[10:] for f in liq] if con_variable(liq) else liq
+
+
+def _variable_de(liq: list[list], i: int, codigo: int) -> list[dict]:
+    """La hoja dice el importe: de ahí sale el porcentaje. Si no da justo, no se inventa."""
+    f = [numero(v) if isinstance(v, (int, float)) else None for v in liq[i - 1]]
+    importe, impuesto = f[9] or 0.0, round((f[7] or 0.0) * (f[4] or 0.0), 2)
+    if codigo == 901 and i < len(liq):
+        impuesto += numero(liq[i][8]) or 0.0  # la fila de transporte
+    if not importe or not impuesto:
+        return []
+    porcentaje = round(abs(importe) / impuesto * 100, 2)
+    if abs(round(impuesto * porcentaje / 100, 2) - abs(importe)) > 0.011:
+        return []
+    return [{"signo": "suma" if importe > 0 else "resta", "porcentaje": porcentaje, "sobre": "impuesto", "motivo": ""}]
+
+
 def _leer_papel(hojas: dict[str, list[list]], liq: list[list]) -> dict:
     """Coeficientes, alícuotas, saldos y datos del cliente de la hoja «Liq»."""
+    completa, trae_variable = liq, con_variable(liq)
+    liq = sin_variable(liq)
+
     def celda(fila: int, columna: int):
         return liq[fila - 1][columna - 1] if len(liq) >= fila and len(liq[fila - 1]) >= columna else None
 
@@ -755,6 +782,8 @@ def _leer_papel(hojas: dict[str, list[list]], liq: list[list]) -> dict:
             # Sin coeficiente y con base: es una jurisdicción nueva, que tributa por sus propias ventas.
             if not dato["coeficiente"] and numero(celda(i, 3)):
                 dato["nueva"] = True
+            if trae_variable and (variable := _variable_de(completa, i, dato["codigo"])):
+                dato["variables"] = variable
             if dato["coeficiente"] or dato.get("nueva") or dato["ajuste_base"] or dato["saldo_anterior"]:
                 papel["jurisdicciones"].append(dato)
         elif rotulo.startswith("liquidacion iva"):

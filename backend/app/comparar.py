@@ -14,8 +14,9 @@ from decimal import Decimal
 from openpyxl.utils import get_column_letter
 
 from . import almacen, borrador, calculo, excel
+from .hoja_liq import COLUMNA_VARIABLE
 from .calculo import CENTAVO, CERO, JURISDICCIONES, dec, pesos
-from .lectores import ArchivoInvalido, Lectura, _hojas, leer, normalizar, numero
+from .lectores import ArchivoInvalido, Lectura, _hojas, con_variable, leer, normalizar, numero, sin_variable
 
 _TIPOS = {"retencion": "Retenciones", "percepcion": "Percepciones", "recaudacion": "Recaudación bancaria"}
 _ORGANISMO = {901: "AGIP", 902: "ARBA", "IVA": "ARCA"}
@@ -54,7 +55,8 @@ def _cuantos(n: int) -> str:
 def _errores_de_la_planilla(filas: list[list]) -> list[str]:
     """Lo que está mal en el Excel mismo: fórmulas rotas y asientos que no cierran."""
     errores = []
-    rotas = [f"{chr(65 + c)}{i}" for i, f in enumerate(filas, 1) for c, v in enumerate(f[:26]) if isinstance(v, str) and re.match(r"#(REF|DIV|VALUE|NAME|N/A|¡|¿)", v)]
+    completas, filas = filas, sin_variable(filas)
+    rotas = [f"{chr(65 + c)}{i}" for i, f in enumerate(completas, 1) for c, v in enumerate(f[:26]) if isinstance(v, str) and re.match(r"#(REF|DIV|VALUE|NAME|N/A|¡|¿)", v)]
     if rotas:
         errores.append(f"Hay fórmulas rotas (#REF! o parecido) en {', '.join(rotas[:8])}.")
     titulo = "IIBB"  # va primero, y en la planilla del estudio no siempre tiene el título puesto
@@ -74,7 +76,7 @@ def _resultados_de_la_planilla(filas: list[list]) -> dict:
     """Lo que dicen las celdas de resultado: {("pagar", 901): …, "iva": …}."""
     salida: dict = {}
     en_saldo = False
-    for f in filas:
+    for f in sin_variable(filas):
         m = re.match(r"(9[0-2]\d)\b", normalizar(f[0]) if f else "")
         if m and len(f) > 13 and isinstance(f[1], (int, float)):
             salida["pagar", int(m[1])], salida["favor", int(m[1])] = numero(f[12]), numero(f[13])
@@ -106,6 +108,11 @@ def _no_dan(resultado: dict, escrito: dict) -> list[str]:
     return distintos
 
 
+def _tiene_variable(hoja: borrador.Hoja) -> bool:
+    titulo = hoja.celdas.get((13, COLUMNA_VARIABLE))
+    return bool(titulo and titulo.valor == "VARIABLE")
+
+
 def _rotulo(hoja: borrador.Hoja, f: int, c: int) -> str:
     """Qué es un recuadro, dicho con los títulos de su fila y su columna."""
     def texto(fila: int, col: int) -> str:
@@ -116,7 +123,7 @@ def _rotulo(hoja: borrador.Hoja, f: int, c: int) -> str:
         return " · ".join(t for t in (fila, texto(13, c)) if t)
     desde = 8 if c >= 8 else 1
     izquierda = [t for t in (texto(f, x) for x in range(desde, c)) if t and not re.fullmatch(r"[\d,]+", t)]
-    arriba = {4: "Total Neto", 5: "IVA", 6: "Total Bruto"}.get(c) if 45 <= f <= 52 and c < 8 else {12: "Debe", 13: "Haber"}.get(c) if f > 44 else None
+    arriba = {4: "Total Neto", 5: "IVA", 6: "Total Bruto"}.get(c) if 45 <= f <= 52 and c < 8 else {12: "Debe", 13: "Haber"}.get(c - _tiene_variable(hoja)) if f > 44 else None
     bloque = "" if izquierda or c >= 8 else next((t for t in (texto(x, 2) for x in range(f, 43, -1)) if t), "")
     alicuota = hoja.celdas.get((f, 3)) if 45 <= f <= 50 and c in (4, 5, 6) else None
     tasa = f"{alicuota.valor * 100:g}%".replace(".", ",") if alicuota and isinstance(alicuota.valor, float) else ""
@@ -130,6 +137,11 @@ def lado_a_lado(liq: dict, filas: list[list]) -> dict:
     """La hoja «Liq» de la página y la del Excel, recuadro por recuadro."""
     libro = excel.libro_para_ver(liq)
     mia = libro[0]
+    # Si uno solo de los dos trae la columna VARIABLE, se acomoda el Excel para comparar cada columna con la suya.
+    if not _tiene_variable(mia):
+        filas = sin_variable(filas)
+    elif not con_variable(filas):
+        filas = [[*f[:9], None, *f[9:]] for f in filas]
     calculadora = borrador.Calculadora(libro)
     alto, ancho = mia.alto, len(mia.anchos)
     tapadas = {(f + i, c + j) for (f, c), x in mia.celdas.items() for i in range(x.filas) for j in range(x.columnas) if i or j}

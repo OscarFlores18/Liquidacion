@@ -1,11 +1,11 @@
-import { Component, signal } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { AvisoActualizacion } from './core/aviso-actualizacion';
-import { PanelAvisos } from './core/ui';
+import { Avisos } from './core/ui';
 
 @Component({
   selector: 'app-root',
-  imports: [AvisoActualizacion, PanelAvisos, RouterLink, RouterLinkActive, RouterOutlet],
+  imports: [AvisoActualizacion, RouterLink, RouterLinkActive, RouterOutlet],
   host: {
     // Un archivo soltado fuera de la zona no tiene que abrirse en el navegador.
     '(dragover)': 'evitar($event)',
@@ -30,11 +30,12 @@ import { PanelAvisos } from './core/ui';
       <router-outlet />
       <footer class="mf-pie">Liquidación IVA e IIBB · FO 04-03{{ version() ? ' · versión ' + version() : '' }}</footer>
     </main>
-    <app-avisos />
   `,
 })
 export class App {
   protected readonly version = signal('');
+  /** Desde el arranque: también avisa cuando la app de escritorio termina de guardar un archivo. */
+  protected readonly avisos = inject(Avisos);
 
   protected evitar(e: DragEvent): void {
     if (e.dataTransfer?.types.includes('Files')) e.preventDefault();

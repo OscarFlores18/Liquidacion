@@ -1,5 +1,8 @@
 """Lo que se le suma o se le resta al impuesto de una jurisdicción, y los dos 10 % de Chaco."""
 
+import io
+
+import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
@@ -77,6 +80,49 @@ def test_el_excel_da_lo_mismo(codigo):
         assert api.put(f"/api/liquidaciones/{liq['id']}/archivos/{clase}/vacio").status_code == 200
     for ruta in ("liq", "borrador"):
         assert f"{f['a_pagar']:.2f}" in valores(api.get(f"/api/liquidaciones/{liq['id']}/{ruta}").json()), (ruta, esperado)
+
+
+def liq_en_excel(liq):
+    for clase in calculo.faltantes(liq):
+        assert api.put(f"/api/liquidaciones/{liq['id']}/archivos/{clase}/vacio").status_code == 200
+    crudo = api.get(f"/api/liquidaciones/{liq['id']}/excel").content
+    libro = lambda valores: next(h for h in openpyxl.load_workbook(io.BytesIO(crudo), data_only=valores) if h.title.startswith("Liq"))  # noqa: E731
+    return crudo, libro(True), libro(False)
+
+
+@pytest.mark.parametrize("variable, importe", [(SUMA, 140), (RESTA, -140)])
+def test_la_hoja_liq_lleva_la_columna_variable(variable, importe):
+    crudo, v, f = liq_en_excel(crear([variable]))
+    assert [v.cell(13, c).value for c in range(9, 18)] == ["IMPUESTO", "VARIABLE", "RETENCIONES", "PERCEPCIONES", "RECAUDAC BCRIA", "A PAGAR", "A FAVOR", "A FAVOR ANT", "Pago"]
+    # IMPUESTO es el total: 1.400 de alícuota por neto más la variable, y de ahí sale A PAGAR.
+    assert (v["J20"].value, v["I20"].value, v["N20"].value) == (importe, 1400 + importe, 1400 + importe)
+    assert f["I20"].value == "=ROUND(H20*E20,2)+J20" and f["N20"].value == "=MAX(I20-P20-K20-L20-M20,0)"
+    assert v["J40"].value == importe and v["I40"].value == 3200 + importe
+    # El asiento de al lado se corre con la columna y sigue cerrando.
+    totales = [c.row for c in v["K"] if c.value == "TOTAL"]
+    assert len(totales) == 2 and all(abs(v[f"M{r}"].value - v[f"N{r}"].value) < 0.005 for r in totales)
+    # Vuelto a leer da lo mismo, con su variable.
+    papel = leer("FO.xlsx", crudo).papel
+    chaco = next(j for j in papel["jurisdicciones"] if j["codigo"] == 906)
+    assert (chaco["variables"][0]["signo"], chaco["variables"][0]["porcentaje"]) == (variable["signo"], 10)
+
+
+def test_comparar_con_y_sin_la_columna_variable():
+    liq = crear([SUMA])
+    con, *_ = liq_en_excel(liq)
+    comparar = lambda x: api.post(f"/api/liquidaciones/{liq['id']}/comparar", files={"archivo": ("FO.xlsx", x)}).json()  # noqa: E731
+    r = comparar(con)
+    assert r["hojas"]["diferencias"] == [] and r["mismas_cuentas"]
+    assert api.post("/api/prueba", files={"archivo": ("FO.xlsx", con)}).json()["prueba"]["archivo_ok"]
+    actual = almacen.liquidacion(liq["id"])
+    for j in actual["jurisdicciones"]:
+        j["variables"] = []
+    almacen.guardar_liquidacion(actual)
+    _, v, _ = liq_en_excel(actual)
+    assert v["J13"].value == "RETENCIONES"  # Sin variable, la hoja de siempre.
+    refs = {d["ref"] for d in comparar(con)["hojas"]["diferencias"]}
+    assert {"I20", "L20"} <= refs or {"I20", "M20"} <= refs
+    assert not {"J20", "K20"} & refs
 
 
 def valores(dato) -> set[str]:

@@ -190,6 +190,53 @@ export interface ArchivoClase {
   cargado: { nombre: string; cantidad: number; cargado: string } | null;
 }
 
+/** Una proyección hecha, para el historial. */
+export interface ResumenProyeccion {
+  id: string;
+  cliente_id: string;
+  cliente: string;
+  cuit: string;
+  periodo: string;
+  /** Hasta qué día tiene datos. */
+  hasta: string;
+  a_pagar: number;
+  a_favor: number;
+}
+
+/** El IVA a pagar con lo registrado hasta un día del mes. Va aparte de la liquidación. */
+export interface Proyeccion {
+  id: string;
+  cliente_id: string;
+  cliente: string;
+  cuit: string;
+  periodo: string;
+  saldo_tecnico: number;
+  saldo_libre: number;
+  /** Saldos a favor de IIBB del mes anterior, según SIFERE. */
+  sifere: { nombre: string; importe: number }[];
+  /** Falta la clave de ARCA, con la que se entra a SIFERE. */
+  sin_sifere: boolean;
+  iva: { debito: number; credito: number; a_pagar: number; tecnico_anterior: number; libre_anterior: number; retenciones: number; percepciones: number; compensaciones: number };
+  a_favor: number;
+  /** Lo que Xubio trajo y no se pudo descontar. */
+  avisos: string[];
+  /** La hoja que se le manda al cliente, como sale en el Excel. */
+  hoja: HojaPapel;
+  hasta: string;
+  desde: string;
+  fin: string;
+  renglones: { nombre: string; importe: number; signo: '' | '−'; clase: '' | 'subtotal' | 'total' | 'favor'; parrafo: 0 | 1 | 2 }[];
+  cantidad: { ventas: number; compras: number };
+  /** De dónde salen las retenciones y percepciones; vacío si no se cargaron. */
+  fuente: 'ARCA' | 'Xubio' | '';
+  faltan: string[];
+  cargado: string | null;
+  /** Lo de Xubio se bajó antes del día elegido. */
+  vieja: boolean;
+  /** Los saldos a favor del mes anterior que se conocen. */
+  saldos: { origen: 'liquidacion' | 'xubio'; periodo: string; saldo_tecnico: number; saldo_libre: number; completo: boolean }[];
+}
+
 export interface Liquidacion extends Manual {
   id: string;
   cliente_id: string;

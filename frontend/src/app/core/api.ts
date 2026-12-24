@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, firstValueFrom } from 'rxjs';
-import { Cliente, Clientes, CuentasAsiento, BotPadron, BotSifere, Deducciones, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, PruebaXubio, TraidoXubio, Resumen, Sistema, VistaArchivo } from './modelos';
+import { Cliente, Clientes, CuentasAsiento, BotPadron, BotSifere, Deducciones, ClientesLeidos, Comparacion, DatosCliente, Descarga, EstadoActualizacion, HojaPapel, InfoActualizacion, Liquidacion, Manual, OrigenClientes, Provision, Proyeccion, PruebaXubio, TraidoXubio, Resumen, ResumenProyeccion, Sistema, VistaArchivo } from './modelos';
 
 @Injectable({ providedIn: 'root' })
 export class Api {
@@ -37,6 +37,15 @@ export class Api {
     this.pedir(this.http.put<Liquidacion>(`/api/liquidaciones/${id}/manual`, manual));
   /** De nuevo con los datos de la ficha del cliente; los archivos quedan. */
   rearmar = (id: string) => this.pedir(this.http.post<Liquidacion>(`/api/liquidaciones/${id}/rearmar`, {}));
+  proyecciones = () => this.pedir(this.http.get<ResumenProyeccion[]>('/api/proyecciones'));
+  /** La de ese cliente y ese mes; si no hay, la empieza. */
+  abrirProyeccion = (cliente_id: string, periodo: string) => this.pedir(this.http.post<Proyeccion>('/api/proyecciones', { cliente_id, periodo }));
+  proyeccion = (id: string) => this.pedir(this.http.get<Proyeccion>(`/api/proyecciones/${id}`));
+  cambiarProyeccion = (id: string, datos: Partial<Pick<Proyeccion, 'hasta' | 'saldo_tecnico' | 'saldo_libre'>>) =>
+    this.pedir(this.http.put<Proyeccion>(`/api/proyecciones/${id}`, datos));
+  traerProyeccion = (id: string) => this.pedir(this.http.post<Descarga>(`/api/proyecciones/${id}/traer`, {}));
+  proyeccionExcel = (id: string) => this.pedir(this.http.get(`/api/proyecciones/${id}/excel`, { responseType: 'blob' }));
+  borrarProyeccion = (id: string) => this.pedir(this.http.delete<void>(`/api/proyecciones/${id}`));
   cargar = (id: string, archivos: File[]) =>
     this.pedir(this.http.post<Liquidacion>(`/api/liquidaciones/${id}/archivos`, formulario('archivos', archivos)));
   quitar = (id: string, clase: string) =>

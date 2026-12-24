@@ -32,6 +32,11 @@ Abre http://localhost:4200. La primera vez instala las dependencias. Necesita Py
 Hasta que no estén los archivos obligatorios, los pasos 2 a 4 quedan bloqueados y no se puede bajar el
 Excel. Si de algo no hubo movimientos, se marca «No hubo en el mes».
 
+### Proyección de IVA
+
+Arriba de todo en el inicio, aparte del mes a liquidar: cuánto IVA va a pagar el cliente con lo registrado hasta un día
+del mes. El bot entra solo a Xubio y a SIFERE, y es el único que trabaja con Chrome a la vista; los demás van ocultos.
+
 ### Si un bot falla
 
 Lo que llegó a bajar queda cargado. En **Archivos** dice en qué paso frenó, muestra la pantalla del sitio
@@ -60,7 +65,8 @@ Al crear un mes, los saldos a favor se toman del mes anterior si está cargado.
 
 El saldo a favor anterior de IIBB sale de la declaración del mes previo: SIFERE Web, SIFERE, Resumen de DDJJs y
 Pagos. Lo trae el bot de ARCA, junto con los archivos; «Traer solo esto», en Archivos, no baja nada más. Si el mes ya
-figura presentado, avisa cuando el resultado no es el mismo. Los saldos anteriores de IVA se cargan a mano.
+figura presentado, avisa cuando el resultado no es el mismo. En la proyección, los saldos anteriores de IVA salen de Xubio;
+en la liquidación se cargan a mano si no está el mes anterior.
 
 ## App de escritorio
 

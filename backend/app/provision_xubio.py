@@ -73,9 +73,7 @@ def iniciar(tarea: str, periodo: str, ids: list[str]) -> None:
         _estado.update(activa=True, tarea=tarea, periodo=periodo, registro=[], clientes=[
             {**f, "estado": "pendiente", "detalle": "", "ya": None, "foto": False} for f in filas])
     primero = filas[0]
-    pedido = Pedido(cliente=primero["cliente"], cuit="", periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar,
-                    # La prueba es para ver cómo llena el asiento: con Chrome a la vista. Lo demás, oculto.
-                    visible=tarea == "probar")
+    pedido = Pedido(cliente=primero["cliente"], cuit="", periodo=periodo, usuario=cuenta[0], clave=cuenta[1], avisar=_anotar, cancelar=_cancelar)
     threading.Thread(target=_correr, args=(tarea, pedido, lista), daemon=True).start()
 
 

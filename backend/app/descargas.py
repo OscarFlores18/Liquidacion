@@ -100,8 +100,9 @@ def _un_sitio(sitio: str, liq: dict, cliente: dict) -> None:
     if not cuenta:
         return _marcar(sitio, "error", f"Falta la clave de {SITIOS[_cuenta_de(sitio)][0]} en Clientes.")
     pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=liq["periodo"], usuario=cuenta[0], clave=cuenta[1],
-                    jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]], sirtac=bool(liq.get("sirtac")),
-                    avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar)
+                    jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]], sirtac=bool(liq.get("sirtac")), iva=liq.get("categoria") != "mono",
+                    avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar,
+                    visible=liq["id"].startswith("proy_"))  # La proyección es la única que se hace con Chrome a la vista.
     cancelado = False
     try:
         correr(pedido, lambda: (bot.bajar_saldos if sitio == SOLO_SALDOS else bot.bajar)(pedido))
@@ -149,7 +150,7 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
             grupos.append((archivo, datos, lectura))
     leidas = {c for g in grupos for c in g[2].clases}
     vacias = pedido.sin_datos - leidas
-    if not leidas and not vacias and not pedido.ddjj and not pedido.padron:
+    if not leidas and not vacias and not pedido.ddjj and not pedido.padron and not pedido.saldos_iva:
         return []
     with almacen.candado:
         # Se vuelve a leer: la persona pudo cargar saldos mientras el bot trabajaba.
@@ -165,6 +166,8 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
                 continue
             almacen.incorporar(actual, "El bot consultó y no había", Lectura(clases={clase}))
         saldos, dudas = almacen.aplicar_ddjj(actual, pedido.ddjj) if pedido.ddjj else ([], [])
+        if pedido.saldos_iva:
+            saldos = saldos + almacen.aplicar_saldos_iva(actual, *pedido.saldos_iva)
         nuevas, otras = almacen.aplicar_padron(actual, pedido.padron) if pedido.padron else ([], [])
         pedido.problemas += dudas + otras
         almacen.guardar_liquidacion(actual)

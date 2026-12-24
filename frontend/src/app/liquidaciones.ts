@@ -2,8 +2,18 @@ import { Component, ElementRef, Injector, afterNextRender, computed, inject, sig
 import { Router, RouterLink } from '@angular/router';
 import { Api } from './core/api';
 import { CuitPipe, FechaPipe, ImportePipe, MesCortoPipe, PeriodoPipe } from './core/formato';
-import { Cliente, Control, Cuenta, Resumen } from './core/modelos';
+import { Cliente, Control, Cuenta, Resumen, ResumenProyeccion } from './core/modelos';
 import { Avisos, Zona } from './core/ui';
+
+/** Un mes de un cliente: su liquidación, su proyección o las dos. */
+interface Mes {
+  id: string;
+  cliente_id: string;
+  cliente: string;
+  periodo: string;
+  l?: Resumen;
+  p?: ResumenProyeccion;
+}
 
 type Nivel = Control['nivel'] | 'nada';
 
@@ -20,6 +30,41 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
   imports: [CuitPipe, FechaPipe, ImportePipe, MesCortoPipe, PeriodoPipe, RouterLink, Zona],
   host: { '(document:keydown.control.enter)': 'conTeclado($event)' },
   template: `
+    <section class="ip" aria-labelledby="t-proy">
+      <div class="ip-texto">
+        <span class="ip-icono" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18" /><path d="m7 15 4-4 3 3 6-7" /><path d="M15 7h5v5" /></svg></span>
+        <div>
+          <h2 id="t-proy">Proyección de IVA</h2>
+          <p>Cuánto va a pagar el cliente y qué saldo a favor trae, sin esperar a cerrar el mes.</p>
+        </div>
+      </div>
+      <div class="ip-campos">
+        <label>Cliente
+          <select class="mf-input" [disabled]="!clientes().length" (change)="clienteId.set($any($event.target).value)">
+            <option value="" [selected]="!cliente()">Elegí un cliente</option>
+            @for (c of clientes(); track c.id) { <option [value]="c.id" [selected]="c.id === clienteId()">{{ c.nombre }}</option> }
+          </select>
+        </label>
+        <div class="ip-meses" role="group" aria-label="Mes a proyectar">
+          @for (m of meses; track m) { <button type="button" [attr.aria-pressed]="mesProyeccion() === m" (click)="mesProyeccion.set(m)">{{ nombreMes(m) }}</button> }
+        </div>
+      </div>
+      <div class="ip-resultado" aria-live="polite">
+        @if (cliente()?.categoria === 'mono') {
+          <span>Es monotributista: no liquida IVA.</span>
+        } @else {
+          @if (proyectada(); as p) {
+            <span>{{ !p.a_pagar && p.a_favor ? 'Tiene a favor' : 'Tiene que pagar' }}</span>
+            <strong>$ {{ p.a_pagar || p.a_favor | importe }}</strong>
+            <small>Con datos al {{ p.hasta | fecha }}</small>
+          } @else {
+            <span>{{ cliente() ? nombreMes(mesProyeccion()) + ' todavía no tiene proyección' : 'Elegí un cliente para empezar' }}</span>
+          }
+          <button type="button" class="ip-boton" [disabled]="!cliente() || ocupada()" (click)="proyectar()">{{ proyectada() ? 'Ver la proyección →' : 'Hacer la proyección →' }}</button>
+        }
+      </div>
+    </section>
+
     <div class="in-cab">
       <div>
         <h2 class="mf-titulo-pantalla m-0">Liquidación del mes</h2>
@@ -71,7 +116,7 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
           <div class="in-columna">
             <div class="mf-panel-titulo">
               <h2>Historial</h2>
-              @if (cliente() && lista().length) {
+              @if (cliente() && hechas().length) {
                 <div class="ps-partes in-partes ml-auto" role="group" aria-label="Qué historial ver">
                   <button type="button" [attr.aria-pressed]="!todas()" (click)="todas.set(false)">Este cliente</button>
                   <button type="button" [attr.aria-pressed]="todas()" (click)="todas.set(true)">Todos</button>
@@ -81,8 +126,9 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
             <div class="mf-lista">
               <div class="mf-lista-cab"><span class="truncate">{{ deTodos() ? 'Todos los clientes' : cliente()!.nombre }} ({{ historial().length }})</span></div>
               <ul class="nc-lista-alta in-historial" aria-label="Liquidaciones hechas">
-                @for (l of historial(); track l.id) {
-                  <li class="in-hecha" [class.in-activa]="l.id === actual()?.id">
+                @for (x of historial(); track x.id) {
+                  <li class="in-hecha" [class.in-activa]="x.cliente_id === clienteId() && x.periodo === periodo()">
+                    @if (x.l; as l) {
                     <button type="button" class="mf-item" [attr.aria-pressed]="l.id === actual()?.id" (click)="elegir(l)" (dblclick)="abrir(l.id)">
                       <span class="in-mes" [attr.data-nivel]="l.estado" aria-hidden="true"><strong>{{ l.periodo | mesCorto }}</strong><span>{{ l.periodo.slice(0, 4) }}</span></span>
                       <span class="min-w-0 flex-1">
@@ -101,6 +147,25 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
                     </button>
                     <a class="mf-btn mf-btn-suave mf-btn-mini" [routerLink]="['/liquidaciones', l.id]" [attr.aria-label]="'Abrir ' + (l.periodo | periodo) + ' de ' + l.cliente">Abrir</a>
                     <button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="borrar(l)" [attr.aria-label]="'Borrar ' + (l.periodo | periodo) + ' de ' + l.cliente" title="Borrar">✕</button>
+                    } @else {
+                      <button type="button" class="mf-item" [attr.aria-pressed]="x.cliente_id === clienteId() && x.periodo === periodo()" (click)="elegir(x)">
+                        <span class="in-mes" data-nivel="nada" aria-hidden="true"><strong>{{ x.periodo | mesCorto }}</strong><span>{{ x.periodo.slice(0, 4) }}</span></span>
+                        <span class="min-w-0 flex-1">
+                          <span class="sr-only">{{ x.periodo | periodo }}. </span>
+                          @if (deTodos()) { <span class="nc-nombre">{{ x.cliente }}</span> }
+                          <span class="mf-tenue text-xs">Sin liquidar todavía</span>
+                        </span>
+                      </button>
+                    }
+                    @if (x.p; as p) {
+                      <div class="in-proy">
+                        <a [routerLink]="['/proyecciones', p.id]" [attr.aria-label]="'Ver la proyección de IVA de ' + (p.periodo | periodo) + ' de ' + p.cliente">
+                          <span><b>Proyección de IVA</b> con datos al {{ p.hasta | fecha }}</span>
+                          <strong [class.in-favor]="!p.a_pagar && p.a_favor">{{ !p.a_pagar && p.a_favor ? 'A favor' : 'A pagar' }} $ {{ p.a_pagar || p.a_favor | importe }}</strong>
+                        </a>
+                        <button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="borrarProyeccion(p)" [attr.aria-label]="'Borrar la proyección de ' + (p.periodo | periodo) + ' de ' + p.cliente" title="Borrar la proyección">✕</button>
+                      </div>
+                    }
                   </li>
                 } @empty {
                   <li class="in-vacio">{{ !cargadas() ? 'Cargando…' : deTodos() ? 'Todavía no hay liquidaciones.' : 'Este cliente todavía no tiene liquidaciones.' }}</li>
@@ -121,7 +186,7 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
             }
           </div>
           @if (futuro()) { <p class="in-nota in-nota-error" role="alert">Ese mes todavía no empezó.</p> }
-          @else if (periodo() === esteMes) { <p class="in-nota in-nota-aviso">El mes todavía no terminó: lo que se baje puede estar incompleto.</p> }
+          @else if (periodo() === esteMes) { <p class="in-nota in-nota-aviso">El mes todavía no terminó: lo que se baje puede estar incompleto. Para saber cuánto IVA va a pagar, usá la proyección, arriba.</p> }
         </section>
 
         <section class="mf-panel" aria-labelledby="t-estado" aria-live="polite">
@@ -185,13 +250,15 @@ export class Liquidaciones {
   protected readonly lista = signal<Resumen[]>([]);
   protected readonly clientes = signal<Cliente[]>([]);
   private readonly xubio = signal<Cuenta | null>(null);
+  private readonly proyecciones = signal<ResumenProyeccion[]>([]);
   protected readonly cargadas = signal(false);
   protected readonly ocupada = signal(false);
 
   protected readonly esteMes = mesAnterior(0);
-  protected readonly meses = [mesAnterior(1), mesAnterior(2), mesAnterior(3)];
+  /** El que está en curso va primero: es el que se proyecta. */
+  protected readonly meses = [this.esteMes, mesAnterior(1), mesAnterior(2)];
   protected readonly clienteId = signal('');
-  protected readonly periodo = signal(this.meses[0]);
+  protected readonly periodo = signal(this.meses[1]);
   protected readonly futuro = computed(() => this.periodo() > this.esteMes);
   protected readonly cliente = computed(() => this.clientes().find((c) => c.id === this.clienteId()) ?? null);
 
@@ -203,7 +270,16 @@ export class Liquidaciones {
 
   protected readonly todas = signal(false);
   protected readonly deTodos = computed(() => this.todas() || !this.cliente());
-  protected readonly historial = computed(() => this.lista().filter((l) => this.deTodos() || l.cliente_id === this.clienteId()));
+  /** Las liquidaciones y las proyecciones, juntas por cliente y mes, de la más nueva a la más vieja. */
+  protected readonly hechas = computed<Mes[]>(() => {
+    const salida = new Map<string, Mes>(this.lista().map((l) => [l.id, { ...l, l }]));
+    for (const p of this.proyecciones()) {
+      const id = `${p.cliente_id}_${p.periodo}`;
+      salida.set(id, { id, cliente_id: p.cliente_id, cliente: p.cliente, periodo: p.periodo, l: salida.get(id)?.l, p });
+    }
+    return [...salida.values()].sort((a, b) => b.periodo.localeCompare(a.periodo));
+  });
+  protected readonly historial = computed(() => this.hechas().filter((x) => this.deTodos() || x.cliente_id === this.clienteId()));
 
   /** Cómo está el mes elegido en cada cliente: el color de la lista. */
   private readonly delMes = computed(() => new Map(this.lista().filter((l) => l.periodo === this.periodo()).map((l) => [l.cliente_id, l])));
@@ -211,6 +287,9 @@ export class Liquidaciones {
   protected readonly nivel = computed<Nivel>(() => this.actual()?.estado ?? 'nada');
   /** Lo que falta o hay que mirar. Si todavía no se empezó, lo que conviene cargar antes. */
   protected readonly puntos = computed(() => this.actual()?.problemas ?? this.previos());
+  /** El mes de la proyección es aparte del que se liquida: arranca en el que está en curso. */
+  protected readonly mesProyeccion = signal(this.esteMes);
+  protected readonly proyectada = computed(() => this.proyecciones().find((p) => p.cliente_id === this.clienteId() && p.periodo === this.mesProyeccion()));
   protected readonly listo = computed(() => !!this.cliente() && !!this.periodo() && !this.futuro());
   protected readonly boton = computed(() => {
     const a = this.actual();
@@ -237,7 +316,7 @@ export class Liquidaciones {
     return !l.iva_a_pagar && !!l.iva_a_favor;
   }
 
-  protected elegir(l: Resumen): void {
+  protected elegir(l: Pick<Mes, 'cliente_id' | 'periodo'>): void {
     this.clienteId.set(l.cliente_id);
     this.periodo.set(l.periodo);
   }
@@ -253,7 +332,7 @@ export class Liquidaciones {
   }
 
   protected conTeclado(e: Event): void {
-    if (this.avisos.pregunta()) return;
+    if (this.avisos.abierta()) return;
     e.preventDefault();
     void this.avanzar();
   }
@@ -263,6 +342,24 @@ export class Liquidaciones {
     const a = this.actual();
     if (a) return this.abrir(a.id);
     await this.hacer(async () => this.abrir((await this.api.crear(this.clienteId(), this.periodo())).id));
+  }
+
+  /** La proyección va aparte: no empieza ni cambia la liquidación del mes. */
+  protected async proyectar(): Promise<void> {
+    if (!this.cliente()) return;
+    await this.hacer(async () => {
+      const { id } = await this.api.abrirProyeccion(this.clienteId(), this.mesProyeccion());
+      await this.router.navigate(['/proyecciones', id]);
+    });
+  }
+
+  protected async borrarProyeccion(p: ResumenProyeccion): Promise<void> {
+    const mes = new PeriodoPipe().transform(p.periodo);
+    if (!(await this.avisos.confirmar('¿Borrar la proyección?', `Se borra la proyección de IVA de ${mes} de ${p.cliente}. La liquidación del mes no se toca.`, 'Borrar'))) return;
+    await this.hacer(async () => {
+      await this.api.borrarProyeccion(p.id);
+      await this.traer(false);
+    });
   }
 
   protected importar(archivo: File): Promise<void> {
@@ -310,7 +407,8 @@ export class Liquidaciones {
 
   private async traer(primera: boolean): Promise<void> {
     try {
-      const [lista, { clientes, xubio }] = await Promise.all([this.api.liquidaciones(), this.api.clientes()]);
+      const [lista, { clientes, xubio }, proyecciones] = await Promise.all([this.api.liquidaciones(), this.api.clientes(), this.api.proyecciones()]);
+      this.proyecciones.set(proyecciones);
       this.lista.set(lista);
       this.clientes.set(clientes);
       this.xubio.set(xubio);

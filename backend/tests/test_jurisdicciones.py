@@ -231,7 +231,7 @@ def buscar(monkeypatch, id_, resultado):
     def bajar(pedido):
         if isinstance(resultado, Exception):
             raise resultado
-        assert pedido.visible
+        assert not pedido.visible
         pedido.padron = resultado
     monkeypatch.setattr(padron.arca, "bajar_padron", bajar)
     assert api.post("/api/padron", json={"cliente_id": cliente, "periodo": "2026-10"}).status_code == 200

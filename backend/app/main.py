@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, deducciones, deducciones_sifere, descargas, excel, padron, provision, provision_xubio, vistas
+from . import actualizacion, almacen, borrador, calculo, clientes_archivo, comparar, credenciales, deducciones, deducciones_sifere, descargas, excel, padron, provision, provision_xubio, proyeccion, vistas
 from .lectores import CLASES, SIRCAR, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 from .lectores import cuit as limpiar_cuit
 
@@ -269,6 +269,8 @@ def _importar(traido: dict, guardar: bool) -> dict:
     cuentas = {}
     for sistema, cuenta in traido["claves"].items():
         if not cuenta.get("clave"):
+            if not (previo and credenciales.estado(sistema, previo["id"])["cargada"]):
+                avisos.append(f"{sistema.upper()}: está el usuario pero falta la clave.")
             continue
         usuario = cuenta.get("usuario") or (credenciales.estado(sistema, previo["id"])["usuario"] if previo else "")
         if usuario:
@@ -462,7 +464,7 @@ def ver_foto_provision(id_: str):
 
 @app.get("/api/clientes/modelo")
 def modelo_clientes():
-    return Response(clientes_archivo.modelo(almacen.clientes()),
+    return Response(clientes_archivo.modelo([_con_claves(c) for c in almacen.clientes()]),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
@@ -521,6 +523,54 @@ def cambiar(id_: str, datos: Manual):
 @app.post("/api/liquidaciones/{id_}/rearmar")
 def rearmar(id_: str):
     return _completa(almacen.rearmar_liquidacion(id_))
+
+
+# --- Proyección de IVA: va aparte de la liquidación del mes ---------------------------------------
+
+
+class CambioProyeccion(BaseModel):
+    hasta: str | None = None
+    saldo_tecnico: Importe | None = None
+    saldo_libre: Importe | None = None
+
+
+@app.get("/api/proyecciones")
+def ver_proyecciones():
+    return _json(proyeccion.lista())
+
+
+@app.post("/api/proyecciones")
+def abrir_proyeccion(datos: Nueva):
+    return _json(proyeccion.ver(proyeccion.abrir(datos.cliente_id, datos.periodo)))
+
+
+@app.get("/api/proyecciones/{id_}")
+def ver_proyeccion(id_: str):
+    return _json(proyeccion.ver(proyeccion.proyeccion(id_)))
+
+
+@app.put("/api/proyecciones/{id_}")
+def cambiar_proyeccion(id_: str, datos: CambioProyeccion):
+    return _json(proyeccion.ver(proyeccion.cambiar(id_, datos.model_dump())))
+
+
+@app.delete("/api/proyecciones/{id_}", status_code=204)
+def borrar_proyeccion(id_: str):
+    proyeccion.proyeccion(id_)
+    almacen.borrar_liquidacion(id_)
+
+
+@app.post("/api/proyecciones/{id_}/traer")
+def traer_proyeccion(id_: str):
+    _sin_busqueda()
+    proyeccion.traer(id_)
+    return descargas.estado()
+
+
+@app.get("/api/proyecciones/{id_}/excel")
+def bajar_proyeccion(id_: str):
+    return Response(proyeccion.excel(proyeccion.proyeccion(id_)),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.post("/api/liquidaciones/{id_}/archivos")

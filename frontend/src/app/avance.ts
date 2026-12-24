@@ -23,7 +23,7 @@ const FIN: Record<SitioDescarga['estado'], Estado> = { pendiente: 'pendiente', p
       <div class="mf-panel-titulo">
         <h2 id="t-avance">{{ soloSaldo() ? (descarga().activa ? 'Consultando el saldo a favor del mes anterior' : conError() ? 'No se pudo consultar el saldo a favor' : 'Consulta del saldo a favor') : descarga().activa ? 'Bajando los archivos' : conError() ? 'Terminó, con problemas' : 'Terminó la descarga' }}</h2>
         @if (descarga().activa) {
-          <span class="mf-sub">Los bots trabajan ocultos, sin abrir Chrome: si un sitio pide algo que tenés que completar vos, se abre. Solo consultan y descargan</span>
+          <span class="mf-sub">{{ aLaVista() ? 'Se abre Chrome para que veas todo lo que hace el bot. No cierres esa ventana ni toques nada: se cierra sola. Solo consulta y descarga' : 'Los bots trabajan ocultos, sin abrir Chrome: si un sitio pide algo que tenés que completar vos, se abre. Solo consultan y descargan' }}</span>
           <div class="mf-filtros"><button type="button" class="mf-btn mf-btn-rojo mf-btn-chico" (click)="frenar.emit()">Frenar los bots</button></div>
         }
       </div>
@@ -63,6 +63,8 @@ export class Avance {
   readonly descarga = input.required<Descarga>();
   readonly frenar = output<void>();
   protected readonly texto = TEXTO;
+  /** El de la proyección es el único que trabaja con Chrome a la vista. */
+  protected readonly aLaVista = computed(() => !!this.descarga().liquidacion?.startsWith('proy_'));
   /** Solo mira un dato: no baja ningún archivo. */
   protected readonly soloSaldo = computed(() => this.descarga().sitios.every((s) => s.clave === 'sifere'));
 

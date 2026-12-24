@@ -15,12 +15,27 @@ from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_mono
 FILA_JURISDICCION = {901: 14, 902: 16, **{c: 17 + i for i, c in enumerate(range(903, 925))}}
 _ROTULOS = {901: "901-CABA", 902: "902-BUENOS AIRES (*)", 922: "922-SGO. DEL ESTERO", 923: "923-T.DEL FUEGO A.I.A.S."}
 _ANCHOS = [19.25, 22.38, 14.75, 14.38, 14.75, 13, 14.75, 9, 28.88, 11.63, 13.75, 14.75, 14.13, 15.25, 14.75, 17.25]
+COLUMNA_VARIABLE = 10
 _CORTOS = {901: "CABA", 902: "PROV BS AS"}
 
 
 def _rotulo(codigo: int) -> str:
     sin_acentos = str.maketrans("ÁÉÍÓÚ", "AEIOU")
     return _ROTULOS.get(codigo, f"{codigo}-{JURISDICCIONES[codigo].upper().translate(sin_acentos)}")
+
+
+def _con_variable(h: Hoja, formulas: dict[int, str]) -> None:
+    """Agrega VARIABLE al lado de IMPUESTO, que pasa a ser el total: alícuota por neto más la variable."""
+    h.insertar_columna(COLUMNA_VARIABLE, 14.75)
+    h.poner("J13", "VARIABLE", "lcab")
+    for f in FILA_JURISDICCION.values():
+        h.poner(f"J{f}", f"={formulas[f].removeprefix('+')}" if f in formulas else 0, formato="importe")
+        if f in formulas:
+            h.celdas[f, 9].valor += f"+J{f}"
+    h.poner("J40", "=SUM(J14:J38)", "suma", "importe")
+    for (f, c), x in list(h.celdas.items()):
+        if c == 9 and x.estilo == "subtotalblanco":  # que no quede cortada la raya del total de los asientos
+            h.poner(f"J{f}", None, x.estilo)
 
 
 def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> Hoja:
@@ -68,6 +83,7 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
                                "PERCEPCIONES", "SIRCREB y SIRTAC" if tiene_sirtac(liq) else "RECAUDAC BCRIA", "A PAGAR", "A FAVOR", "A FAVOR ANT", "Pago")):
         h.poner(f"{chr(65 + i)}13", texto, "lcab")
     transporte = liq["transporte"]
+    variables: dict[int, str] = {}
     for codigo, f in FILA_JURISDICCION.items():
         j = por_codigo.get(codigo, {})
         if codigo > 902 and codigo not in por_codigo:
@@ -81,7 +97,10 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         extra = f"+ROUND(ROUND(H{f}*E{f},2)*{ADICIONAL_IMPUESTO[codigo]},2)" if codigo in ADICIONAL_IMPUESTO else \
             f"+ROUND(E{f}*{ADICIONAL_BASE[codigo]},2)" if codigo in ADICIONAL_BASE else ""
         # CABA: el impuesto y la base incluyen la fila de transporte.
-        extra += formula_variables(j, f"ROUND(H{f}*E{f},2)" + ("+I15" if codigo == 901 else ""), f"E{f}" + ("+E15" if codigo == 901 else ""))
+        # Lo que cargó la persona va en su propia columna.
+        variable = formula_variables(j, f"ROUND(H{f}*E{f},2)" + ("+I15" if codigo == 901 else ""), f"E{f}" + ("+E15" if codigo == 901 else ""))
+        if variable:
+            variables[f] = variable
         h.poner(f"I{f}", f"=ROUND(H{f}*E{f},2){extra}", formato="importe")
         for col, tipo in (("J", "retencion"), ("K", "percepcion"), ("L", "recaudacion")):
             # Lo informado para una jurisdicción que no está en la liquidación no se toma: lo avisan los controles.
@@ -176,4 +195,6 @@ def armar(liq: dict, ventas: dict[str, str], compras: dict[str, str], sumar) -> 
         ("1,1,03,09", "IVA CREDITO FISCAL 10,5%", "", "=E49"),
         ("1,1,03,03", "PERCEPCION DE IVA", "", "=E55"),
         ("", "IVA A PAGAR", "", "=MAX(-(E61+MIN(E60,0)),0)")])
+    if variables:
+        _con_variable(h, variables)
     return h
