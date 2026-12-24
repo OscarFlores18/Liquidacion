@@ -1190,13 +1190,55 @@ app-zona {
   cursor: pointer;
 }
 
-.lq-nueva:has(input:checked) {
-  color: var(--color-acento-texto);
+/* «Nueva» y «Variable» son etiquetas: apagadas casi no se ven, prendidas se llenan de color. */
+.mf-tabla .lq-nueva {
+  padding: 2px 10px 2px 7px;
+  border: 1px solid var(--color-borde);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.mf-tabla .lq-nueva:has(input:checked) {
+  border-color: var(--color-acento-fuerte);
+  background: var(--color-acento-fuerte);
+  color: #fff;
   font-weight: 700;
+}
+
+.mf-tabla .lq-variable:has(input:checked) {
+  border-color: #f0b429;
+  background: #fde9b3;
+  color: var(--color-aviso-texto);
+}
+
+.lq-nueva input {
+  accent-color: #fff;
+}
+
+.lq-variable input {
+  accent-color: var(--color-aviso);
+}
+
+.lq-nueva:has(input:focus-visible) {
+  outline: 2px solid var(--color-acento);
+  outline-offset: 2px;
+}
+
+/* El detalle va pegado a su jurisdicción, sin la raya del medio. */
+.mf-tabla tr:has(+ .va-renglon) > * {
+  border-bottom-color: transparent;
 }
 
 .va-renglon td {
   padding-top: 0;
+}
+
+.va-renglon .va-fila {
+  width: fit-content;
+  padding: 6px 8px 6px 12px;
+  border-left: 4px solid #f0b429;
+  border-radius: 8px;
+  background: var(--color-aviso-suave);
 }
 
 .va-fila,
@@ -2058,6 +2100,45 @@ app-zona {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1);
 }
 
+/* El tachito de cada cliente: escondido hasta pasar el mouse o llegar con el teclado. */
+.cl-fila {
+  position: relative;
+  flex: none;
+}
+
+.cl-fila .cl-item {
+  width: 100%;
+}
+
+.cl-borrar {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  opacity: 0;
+}
+
+.cl-fila:hover .cl-borrar,
+.cl-fila:focus-within .cl-borrar {
+  opacity: 1;
+}
+
+.cl-fila:hover .cl-item,
+.cl-fila:focus-within .cl-item {
+  padding-right: 48px;
+}
+
+/* En una pantalla táctil no hay mouse que pasar: queda a la vista. */
+@media (hover: none) {
+  .cl-borrar {
+    opacity: 1;
+  }
+
+  .cl-fila .cl-item {
+    padding-right: 48px;
+  }
+}
+
 .cl-item-texto {
   flex: 1;
   display: flex;
@@ -2242,6 +2323,10 @@ app-zona {
 .cl-tabla .lq-nueva {
   display: inline-flex;
   margin: 0 0 0 10px;
+}
+
+.cl-tabla .lq-variable {
+  margin: 0;
 }
 
 .cl-claves {

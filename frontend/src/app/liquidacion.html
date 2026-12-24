@@ -280,7 +280,7 @@
                   <th scope="row" class="lq-jurisdiccion"><span class="mf-tenue">{{ f.codigo }}</span> {{ f.nombre }}
                     @if (j.nueva || !j.coeficiente) { <label class="lq-nueva" title="Recién dada de alta: no tiene coeficiente hasta la declaración anual (abril). Tributa por lo vendido en esa provincia y el resto se reparte entre las demás.">
                       <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(f.codigo, $any($event.target).checked)" /> Nueva</label> }
-                    <label class="lq-nueva" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
+                    <label class="lq-nueva lq-variable" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
                       <input type="checkbox" [checked]="!!j.variables?.length" (change)="cambiarFila(f.codigo, { variables: $any($event.target).checked ? [vacia] : [] })" /> Tiene variable</label></th>
                   <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + f.nombre" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(f.codigo, { coeficiente: $event })" /> }</td>
                   <td class="num">{{ f.imponible | importe }}

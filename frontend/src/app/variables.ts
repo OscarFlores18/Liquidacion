@@ -7,6 +7,13 @@ const CHACO = 906;
 /** ¿Hay que mostrar el detalle? Si tiene alguna variable, o si es Chaco y todavía no se contestó. */
 export const conDetalle = (j: { codigo: number; variables?: Variable[] | null }) => !!j.variables?.length || (j.codigo === CHACO && !j.variables);
 
+/** Lo que dice la etiqueta de la tabla: «No», «−10 %», «+10 % −10 %» o que falta el porcentaje. */
+export const resumen = (variables?: Variable[] | null) => {
+  if (!variables?.length) return 'No';
+  if (variables.some((v) => !v.porcentaje)) return 'Falta el %';
+  return variables.map((v) => `${v.signo === 'resta' ? '−' : '+'}${v.porcentaje.toLocaleString('es-AR')} %`).join(' ');
+};
+
 /** Qué se le suma o se le resta al impuesto de una jurisdicción, cuánto y sobre qué. */
 @Component({
   selector: 'app-variables',

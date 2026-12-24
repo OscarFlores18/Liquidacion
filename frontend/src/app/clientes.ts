@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { BuscarJurisdicciones } from './buscar-jurisdicciones';
 import { CargaClientes } from './clientes-carga';
-import { VACIA, Variables, conDetalle } from './variables';
+import { VACIA, Variables, conDetalle, resumen } from './variables';
 import { Api } from './core/api';
 import { CuitPipe, ImportePipe } from './core/formato';
 import { Cliente, Cuenta, DatosCliente, JURISDICCIONES, JurisdiccionCliente, JurisdiccionHallada, Sistema, nombreJurisdiccion } from './core/modelos';
@@ -67,15 +67,20 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
           }
           <div class="cl-lista">
             @for (c of visibles(); track c.id) {
-              <button type="button" class="cl-item" [class.cl-item-elegido]="c.id === elegidoId()" [attr.aria-pressed]="c.id === elegidoId()" (click)="elegir(c)">
-                <span [class]="'cl-avatar cl-tono-' + tono(c.nombre)" aria-hidden="true">{{ iniciales(c.nombre) }}</span>
-                <span class="cl-item-texto">
-                  <strong>{{ c.nombre }}</strong>
-                  <span class="mf-ayuda">{{ c.cuit | cuit }}</span>
-                </span>
-                @if (falta(c).length) { <span class="mf-badge mf-badge-aviso" [title]="'Falta: ' + falta(c).join(', ')">Falta{{ falta(c).length > 1 ? 'n ' + falta(c).length : ' 1' }}</span> }
-                @else { <span class="cl-completo" role="img" aria-label="Completo" title="Completo">✓</span> }
-              </button>
+              <div class="cl-fila">
+                <button type="button" class="cl-item" [class.cl-item-elegido]="c.id === elegidoId()" [attr.aria-pressed]="c.id === elegidoId()" (click)="elegir(c)">
+                  <span [class]="'cl-avatar cl-tono-' + tono(c.nombre)" aria-hidden="true">{{ iniciales(c.nombre) }}</span>
+                  <span class="cl-item-texto">
+                    <strong>{{ c.nombre }}</strong>
+                    <span class="mf-ayuda">{{ c.cuit | cuit }}</span>
+                  </span>
+                  @if (falta(c).length) { <span class="mf-badge mf-badge-aviso" [title]="'Falta: ' + falta(c).join(', ')">Falta{{ falta(c).length > 1 ? 'n ' + falta(c).length : ' 1' }}</span> }
+                  @else { <span class="cl-completo" role="img" aria-label="Completo" title="Completo">✓</span> }
+                </button>
+                <button type="button" class="mf-icono-btn mf-icono-btn-peligro cl-borrar" title="Borrar" [attr.aria-label]="'Borrar ' + c.nombre" (click)="borrar(c)">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" /></svg>
+                </button>
+              </div>
             } @empty {
               <p class="mf-vacio">{{ clientes().length ? 'Ningún cliente coincide.' : 'Todavía no hay clientes. Cargalos desde un Excel o de a uno.' }}</p>
             }
@@ -142,8 +147,8 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
                       <input type="checkbox" [checked]="!!j.nueva" (change)="marcarNueva(i, $any($event.target).checked)" /> Nueva</label> }</td>
                   <td class="num">@if (j.nueva) { <span class="mf-tenue">Por sus ventas</span> } @else { <app-importe [etiqueta]="'Coeficiente de ' + nombre(j.codigo)" [decimales]="6" [valor]="j.coeficiente" (cambio)="cambiarFila(i, { coeficiente: $event })" /> }</td>
                   <td class="num"><app-importe [etiqueta]="'Alícuota de ' + nombre(j.codigo)" [decimales]="4" [valor]="j.alicuota" (cambio)="cambiarFila(i, { alicuota: $event })" /></td>
-                  <td><input type="checkbox" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto" [attr.aria-label]="nombre(j.codigo) + ' tiene variable'"
-                    [checked]="!!j.variables?.length" (change)="cambiarFila(i, { variables: $any($event.target).checked ? [vacia] : [] })" /></td>
+                  <td><label class="lq-nueva lq-variable" title="Marcalo si en esa provincia se le suma o se le resta un porcentaje al impuesto">
+                    <input type="checkbox" [attr.aria-label]="nombre(j.codigo) + ' tiene variable'" [checked]="!!j.variables?.length" (change)="cambiarFila(i, { variables: $any($event.target).checked ? [vacia] : [] })" /> {{ resumen(j.variables) }}</label></td>
                   <td class="num"><button type="button" class="mf-icono-btn mf-icono-btn-peligro" (click)="quitarFila(i)" [attr.aria-label]="'Quitar ' + nombre(j.codigo)">✕</button></td>
                 </tr>
                 @if (conDetalle(j)) { <tr class="va-renglon"><td colspan="5"><app-variables [codigo]="j.codigo" [nombre]="nombre(j.codigo)" [variables]="j.variables" (cambio)="cambiarFila(i, { variables: $event })" /></td></tr> }
@@ -161,10 +166,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
               <app-buscar-jurisdicciones [cliente]="c.id" [motivo]="c.claves.arca.cargada ? '' : 'Falta la clave de ARCA'" despues=" y guardá el cliente" (halladas)="sumarHalladas($event)" />
             }
             <span class="flex-1"></span>
-            @if (elegidoId()) {
-              @if (sinGuardar()) { <span class="cl-ojo">Cambios sin guardar</span> }
-              <button type="button" class="mf-btn mf-btn-peligro mf-btn-chico" (click)="borrar()">Borrar</button>
-            }
+            @if (elegidoId() && sinGuardar()) { <span class="cl-ojo">Cambios sin guardar</span> }
             <button type="submit" class="mf-btn mf-btn-chico" [disabled]="!datos().nombre.trim() || !datos().cuit || !sinGuardar()">Guardar</button>
           </div>
         </form>
@@ -276,6 +278,7 @@ export class PantallaClientes {
 
   protected readonly vacia = VACIA;
   protected readonly conDetalle = conDetalle;
+  protected readonly resumen = resumen;
 
   protected marcarNueva(i: number, nueva: boolean): void {
     this.cambiarFila(i, nueva ? { nueva, coeficiente: 0 } : { nueva, alta: null });
@@ -311,13 +314,13 @@ export class PantallaClientes {
     });
   }
 
-  protected async borrar(): Promise<void> {
-    const c = this.elegido();
-    if (!c || !(await this.avisos.confirmar('¿Borrar el cliente?', `Se borran los datos y las claves de ${c.nombre}. No se puede deshacer.`, 'Borrar'))) return;
+  protected async borrar(c: Cliente): Promise<void> {
+    if (!(await this.avisos.confirmar('¿Borrar el cliente?', `Se borran los datos y las claves de ${c.nombre}. No se puede deshacer.`, 'Borrar'))) return;
     await this.hacer(async () => {
       await this.api.borrarCliente(c.id);
       await this.traer();
-      this.abrir(this.clientes()[0] ?? null);
+      // Si se borró otro, el que está abierto queda como estaba, con lo que se le estaba cambiando.
+      if (c.id === this.elegidoId()) this.abrir(this.clientes()[0] ?? null);
     });
   }
 
