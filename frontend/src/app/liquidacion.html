@@ -27,6 +27,9 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0 5-5m-5 5-5-5M4 20h16" /></svg>
           {{ paraBajar().join() === 'sifere' ? 'Consultar el saldo a favor' : paraBajar().length < 4 || faltan().length ? 'Traer lo que falta con los bots' : 'Traer todo de nuevo con los bots' }}</button>
       }
+      @if (paso() !== 'archivos') {
+        <button type="button" class="mf-btn mf-btn-suave" title="Hace de nuevo la liquidación con lo que dice Clientes. Los archivos quedan." [disabled]="ocupada() || guardando() || !!descargaPropia()?.activa" (click)="rearmar()">↻ Rearmar</button>
+      }
       @if (siguiente(); as s) {
         <button type="button" class="mf-btn" [disabled]="s.cerrado" [title]="s.cerrado ? 'Se habilita con todos los archivos obligatorios' : ''" (click)="ir(s.id)">Seguir a {{ s.nombre }} →</button>
       }

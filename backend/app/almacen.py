@@ -147,6 +147,30 @@ def crear_liquidacion(cliente_id: str, periodo: str) -> dict:
         return guardar_liquidacion(nueva(id_, datos, periodo, saldos_del_mes_anterior(cliente_id, periodo)))
 
 
+def rearmar_liquidacion(id_: str) -> dict:
+    """La hace de nuevo con lo que hoy dice la ficha del cliente. Quedan los archivos y el vencimiento; se van los ajustes a mano.
+
+    El saldo a favor anterior sale de la DDJJ de SIFERE; si no se consultó, del mes anterior; si tampoco está, queda el que había.
+    """
+    with candado:
+        liq = liquidacion(id_)
+        ficha = cliente(liq["cliente_id"])
+        if not ficha["jurisdicciones"]:
+            raise ValueError("El cliente no tiene jurisdicciones: cargalas en Clientes antes de rearmar.")
+        previos = saldos_del_mes_anterior(liq["cliente_id"], liq["periodo"])
+        limpia = nueva(id_, ficha, liq["periodo"], previos)
+        declarado = (liq.get("sifere") or {}).get("anterior", {})
+        habia = {str(j["codigo"]): float(j.get("saldo_anterior") or 0) for j in liq["jurisdicciones"]}
+        for j in limpia["jurisdicciones"]:
+            codigo = str(j["codigo"])
+            j["saldo_anterior"] = next((s[codigo] for s in (declarado, (previos or {}).get("iibb", {}), habia) if codigo in s), 0.0)
+        if not previos:
+            limpia["iva"].update({k: liq["iva"][k] for k in ("saldo_tecnico", "saldo_libre")})
+        for campo in ("cliente", "categoria", "sirtac", "jurisdicciones", "transporte", "iva"):
+            liq[campo] = limpia[campo]
+        return guardar_liquidacion(liq)
+
+
 def liquidaciones() -> list[dict]:
     """Resumen de todas, de la más nueva a la más vieja."""
     salida = []

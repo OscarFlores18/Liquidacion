@@ -35,6 +35,8 @@ export class Api {
   borrar = (id: string) => this.pedir(this.http.delete<void>(`/api/liquidaciones/${id}`));
   guardar = (id: string, manual: Manual) =>
     this.pedir(this.http.put<Liquidacion>(`/api/liquidaciones/${id}/manual`, manual));
+  /** De nuevo con los datos de la ficha del cliente; los archivos quedan. */
+  rearmar = (id: string) => this.pedir(this.http.post<Liquidacion>(`/api/liquidaciones/${id}/rearmar`, {}));
   cargar = (id: string, archivos: File[]) =>
     this.pedir(this.http.post<Liquidacion>(`/api/liquidaciones/${id}/archivos`, formulario('archivos', archivos)));
   quitar = (id: string, clase: string) =>

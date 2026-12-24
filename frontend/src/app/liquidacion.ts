@@ -210,6 +210,17 @@ export class PantallaLiquidacion {
     }
   }
 
+  /** Todo de nuevo con la ficha del cliente, por si cambió o se probó algo acá. */
+  protected async rearmar(): Promise<void> {
+    if (!(await this.avisos.confirmar('¿Rearmar la liquidación?',
+      'Se hace de nuevo con las jurisdicciones, coeficientes, alícuotas y variables que hoy están en Clientes. ' +
+      'Se pierde lo que cambiaste a mano en Cálculo, incluidos los ajustes. Los archivos cargados quedan.', 'Rearmar'))) return;
+    await this.hacer(async () => {
+      this.liq.set(await this.api.rearmar(this.id()));
+      this.avisos.listo('Liquidación rearmada con los datos de Clientes');
+    });
+  }
+
   // --- Archivos
 
   protected cargar(archivos: File[]): Promise<void> {

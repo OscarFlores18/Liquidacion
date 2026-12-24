@@ -109,3 +109,45 @@ def test_la_provision_tambien_la_toma(monkeypatch):
     monkeypatch.setattr(provision, "bajados", lambda periodo: {ficha["id"]: dato})
     c = provision.bloque(ficha, "2026-10")
     assert c["anticipo"] == 1800 + 1260 and "restó" in c["avisos"][0]
+
+
+def test_rearmar_vuelve_a_la_ficha_y_deja_los_archivos():
+    liq = crear([RESTA])
+    antes = api.get(f"/api/liquidaciones/{liq['id']}").json()
+    manual = {k: antes[k] for k in ("categoria", "sirtac", "jurisdicciones", "transporte", "iva")} | {"vencimiento": "2026-11-16"}
+    manual["jurisdicciones"] = [{**j, "alicuota": 9, "ajuste_base": 500, "saldo_anterior": 77, "variables": [SUMA]} for j in antes["jurisdicciones"]]
+    manual["iva"] = {**antes["iva"], "saldo_libre": 55, "ajuste_cf": 3, "compensaciones": 4}
+    assert api.put(f"/api/liquidaciones/{liq['id']}/manual", json=manual).status_code == 200
+    r = api.post(f"/api/liquidaciones/{liq['id']}/rearmar")
+    assert r.status_code == 200, r.text
+    nueva = r.json()
+    chaco = next(j for j in nueva["jurisdicciones"] if j["codigo"] == 906)
+    assert (chaco["alicuota"], chaco["ajuste_base"], chaco["variables"][0]["signo"]) == (3.5, 0, "resta")
+    # Sin DDJJ ni mes anterior de dónde sacarlos, los saldos cargados a mano no se pierden.
+    assert chaco["saldo_anterior"] == 77 and nueva["iva"]["saldo_libre"] == 55
+    assert nueva["iva"]["ajuste_cf"] == nueva["iva"]["compensaciones"] == 0
+    assert nueva["vencimiento"] == "2026-11-16"
+    guardada = almacen.liquidacion(liq["id"])
+    assert guardada["archivos"] == liq["archivos"] and guardada["comprobantes"] == liq["comprobantes"]
+
+
+def test_rearmar_toma_la_variable_nueva_de_la_ficha_y_el_saldo_declarado():
+    liq = crear([RESTA])
+    ficha = almacen.cliente(liq["cliente_id"])
+    ficha["jurisdicciones"] = [{**j, "variables": []} for j in ficha["jurisdicciones"]]
+    almacen.guardar_cliente({k: v for k, v in ficha.items() if k != "id"}, ficha["id"])
+    liq["sifere"] = {"anterior": {"906": 123.0}, "presentado": {}}
+    almacen.guardar_liquidacion(liq)
+    almacen.rearmar_liquidacion(liq["id"])
+    f = fila(almacen.liquidacion(liq["id"]))
+    assert f["adicional"] == 0 and f["saldo_anterior"] == 123
+
+
+def test_rearmar_lo_que_no_se_puede():
+    liq = crear([])
+    ficha = almacen.cliente(liq["cliente_id"])
+    almacen.guardar_cliente({**{k: v for k, v in ficha.items() if k != "id"}, "jurisdicciones": []}, ficha["id"])
+    r = api.post(f"/api/liquidaciones/{liq['id']}/rearmar")
+    assert r.status_code >= 400 and "jurisdicciones" in r.text
+    assert len(almacen.liquidacion(liq["id"])["jurisdicciones"]) == 2
+    assert api.post("/api/liquidaciones/0123456789_2026-10/rearmar").status_code == 404

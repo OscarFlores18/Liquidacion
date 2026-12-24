@@ -11,7 +11,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from urllib.parse import urljoin
 
-from playwright.sync_api import Page
+from playwright.sync_api import Locator, Page
+from playwright.sync_api import TimeoutError as Demora
 
 from .comun import ESPERA_PERSONA_MS, Cancelado, FalloBot, Pedido, contenido, ir, mostrar_ventana, navegador
 
@@ -33,7 +34,25 @@ def parecido(a: str, b: str) -> float:
     return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
 
 
+# Las novedades de Xubio (las muestra Poptin) tapan toda la pantalla, unos segundos después de cargar.
+_CRUZ_NOVEDADES = ".poptin-popup .poptin-form-close-button:visible"
+
+
+def _cerrar_novedades(cruz: Locator) -> None:
+    """Toca la cruz desde la página, sin mover el mouse. Si no responde, esconde el cartel: es solo un aviso."""
+    try:
+        cruz.evaluate("n => n.click()", timeout=1000)
+        cruz.page.wait_for_timeout(500)
+        if cruz.count():
+            cruz.evaluate("n => n.closest('.poptin-popup').style.setProperty('display', 'none', 'important')", timeout=1000)
+    except Exception:  # noqa: BLE001 - ya no está
+        pass
+
+
 def _cerrar_cartel(page: Page) -> None:
+    novedades = page.locator(_CRUZ_NOVEDADES).first
+    if novedades.count():
+        _cerrar_novedades(novedades)
     try:
         cruz = page.locator('span:text-is("x")').first
         if cruz.is_visible():
@@ -44,6 +63,8 @@ def _cerrar_cartel(page: Page) -> None:
 
 def _entrar(page: Page, pedido: Pedido) -> None:
     pedido.paso("Entrando")
+    # Aparece cuando quiere: Playwright lo cierra en el momento en que estorba, en cualquier paso.
+    page.add_locator_handler(page.locator(_CRUZ_NOVEDADES).first, _cerrar_novedades, no_wait_after=True)
     ir(page, pedido, INGRESO)
     cookies = page.locator("#onetrust-reject-all-handler, #onetrust-accept-btn-handler").first
     page.locator("#Username").or_(cookies).first.wait_for()
@@ -106,10 +127,17 @@ def _elegir_empresa(page: Page, pedido: Pedido) -> None:
 
 
 def _menu(page: Page, href: str) -> None:
-    _cerrar_cartel(page)
-    page.locator("a", has_text="Impuestos").first.hover()
-    page.wait_for_timeout(1000)
-    page.click(f'a[href="{href}"]')
+    for ultimo in (False, False, True):
+        _cerrar_cartel(page)
+        page.locator("a", has_text="Impuestos").first.hover()
+        page.wait_for_timeout(1000)
+        try:
+            page.click(f'a[href="{href}"]', timeout=30000 if ultimo else 5000)
+            break
+        except Demora:
+            # Si justo salió un cartel, al cerrarlo el mouse se fue del menú y se plegó: se abre de nuevo.
+            if ultimo:
+                raise
     page.mouse.move(0, 0)
 
 

@@ -518,6 +518,11 @@ def cambiar(id_: str, datos: Manual):
         return _completa(almacen.guardar_liquidacion(liq))
 
 
+@app.post("/api/liquidaciones/{id_}/rearmar")
+def rearmar(id_: str):
+    return _completa(almacen.rearmar_liquidacion(id_))
+
+
 @app.post("/api/liquidaciones/{id_}/archivos")
 async def cargar(id_: str, archivos: Annotated[list[UploadFile], File()]):
     actual = almacen.liquidacion(id_)
