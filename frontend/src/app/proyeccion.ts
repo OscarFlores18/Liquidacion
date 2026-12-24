@@ -74,7 +74,7 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
             <div class="lq-columna">
               <section class="mf-panel" aria-labelledby="t-hasta">
                 <h3 id="t-hasta" class="py-titulo">¿Hasta qué día?</h3>
-                <input class="mf-input w-full" type="date" aria-labelledby="t-hasta" [min]="d.desde" [max]="d.fin" [value]="d.hasta" [disabled]="ocupada()" (change)="elegir($any($event.target))" />
+                <input class="mf-input w-full" type="date" aria-labelledby="t-hasta" [min]="d.desde" [max]="d.tope" [value]="d.hasta" [disabled]="ocupada()" (change)="elegir($any($event.target))" />
                 <div class="py-dias">
                   @for (x of dias(); track x.dia) {
                     <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [class.mf-btn-elegido]="d.hasta === x.dia" [attr.aria-pressed]="d.hasta === x.dia" [disabled]="ocupada()" (click)="cambiar({ hasta: x.dia })">{{ x.nombre }}</button>
@@ -144,15 +144,10 @@ export class PantallaProyeccion {
     return i.tecnico_anterior + i.libre_anterior + i.retenciones + i.percepciones + i.compensaciones;
   });
   protected readonly aFavor = computed(() => !this.datos()!.iva.a_pagar && this.datos()!.a_favor > 0);
-  /** Atajos para el día: hoy (si es de ese mes), la quincena y el cierre. */
+  /** Atajos para el día: la quincena y el último que tiene datos (hoy, o el cierre si el mes ya terminó). */
   protected readonly dias = computed(() => {
-    const d = this.datos()!, ahora = new Date();
-    const hoy = `${ahora.getFullYear()}-${String(ahora.getMonth() + 1).padStart(2, '0')}-${String(ahora.getDate()).padStart(2, '0')}`;
-    return [
-      { nombre: 'Día 15', dia: `${d.periodo}-15` },
-      ...(hoy.startsWith(d.periodo) && hoy !== d.fin && !hoy.endsWith('-15') ? [{ nombre: 'Hoy', dia: hoy }] : []),
-      { nombre: 'Fin de mes', dia: d.fin },
-    ];
+    const d = this.datos()!, quincena = `${d.periodo}-15`;
+    return [...(quincena < d.tope ? [{ nombre: 'Día 15', dia: quincena }] : []), { nombre: d.tope < d.fin ? 'Hoy' : 'Fin de mes', dia: d.tope }];
   });
   private reloj: ReturnType<typeof setTimeout> | undefined;
 
@@ -174,8 +169,11 @@ export class PantallaProyeccion {
   }
 
   protected elegir(campo: HTMLInputElement): void {
-    if (campo.value) void this.cambiar({ hasta: campo.value });
-    else campo.value = this.datos()!.hasta;
+    const d = this.datos()!, dia = campo.value;
+    if (dia && dia >= d.desde && dia <= d.tope) return void this.cambiar({ hasta: dia });
+    campo.value = d.hasta;
+    // Con el teclado se puede escribir cualquier fecha: el calendario ya no la ofrece.
+    if (dia > d.tope) this.avisos.error(`Se puede elegir hasta el ${new FechaPipe().transform(d.tope)}: después todavía no hay datos.`);
   }
 
   protected cambiar(datos: Partial<Pick<Proyeccion, 'hasta' | 'saldo_tecnico' | 'saldo_libre'>>): Promise<void> {

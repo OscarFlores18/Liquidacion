@@ -178,3 +178,23 @@ def test_solo_el_bot_de_la_proyeccion_trabaja_a_la_vista(monkeypatch):
     for id_ in (abrir(liq)["id"], liq["id"]):
         descargas._un_sitio("xubio", almacen.liquidacion(id_), almacen.cliente(liq["cliente_id"]))
     assert vistos == [True, False]
+
+
+def test_no_se_puede_elegir_un_dia_que_todavia_no_llego(monkeypatch):
+    class Hoy(proyeccion.date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 11, 20)
+
+    monkeypatch.setattr(proyeccion, "date", Hoy)
+    p = abrir(crear())
+    url = f"/api/proyecciones/{p['id']}"
+    assert (p["fin"], p["tope"]) == ("2026-11-30", "2026-11-20")
+    r = api.put(url, json={"hasta": "2026-11-21"})
+    assert r.status_code == 400 and "20/11/2026" in r.json()["detail"]
+    assert api.put(url, json={"hasta": "2026-11-20"}).json()["hasta"] == "2026-11-20"
+    # Una fecha que se haya guardado antes de este límite se muestra como hoy.
+    doc = almacen.liquidacion(p["id"])
+    doc["hasta"] = "2026-11-30"
+    almacen.guardar_liquidacion(doc)
+    assert api.get(url).json()["hasta"] == "2026-11-20"

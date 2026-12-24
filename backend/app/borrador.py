@@ -80,7 +80,7 @@ ESTILOS: dict[str, dict] = {
     "yseccion": {"font": Font(bold=True, size=11, color="FFFFFF"), "fill": PatternFill("solid", start_color="1B2F57")},
     "yfila": {"border": Border(bottom=Side(style="thin", color="D5DEEE"))},
     "ysub": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EAF0FB")},
-    "ytotal": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="1D4ED8"), "alignment": Alignment(vertical="center")},
+    "ytotal": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="6D28D9"), "alignment": Alignment(vertical="center")},
     "yfavor": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="276749"), "alignment": Alignment(vertical="center")},
     "ynota": {"font": Font(italic=True, size=9, color="556274")},
     "yfalta": {"font": Font(bold=True, size=9, color="9B2C2C")},

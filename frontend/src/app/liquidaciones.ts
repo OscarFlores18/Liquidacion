@@ -30,41 +30,6 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
   imports: [CuitPipe, FechaPipe, ImportePipe, MesCortoPipe, PeriodoPipe, RouterLink, Zona],
   host: { '(document:keydown.control.enter)': 'conTeclado($event)' },
   template: `
-    <section class="ip" aria-labelledby="t-proy">
-      <div class="ip-texto">
-        <span class="ip-icono" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18" /><path d="m7 15 4-4 3 3 6-7" /><path d="M15 7h5v5" /></svg></span>
-        <div>
-          <h2 id="t-proy">Proyección de IVA</h2>
-          <p>Cuánto va a pagar el cliente y qué saldo a favor trae, sin esperar a cerrar el mes.</p>
-        </div>
-      </div>
-      <div class="ip-campos">
-        <label>Cliente
-          <select class="mf-input" [disabled]="!clientes().length" (change)="clienteId.set($any($event.target).value)">
-            <option value="" [selected]="!cliente()">Elegí un cliente</option>
-            @for (c of clientes(); track c.id) { <option [value]="c.id" [selected]="c.id === clienteId()">{{ c.nombre }}</option> }
-          </select>
-        </label>
-        <div class="ip-meses" role="group" aria-label="Mes a proyectar">
-          @for (m of meses; track m) { <button type="button" [attr.aria-pressed]="mesProyeccion() === m" (click)="mesProyeccion.set(m)">{{ nombreMes(m) }}</button> }
-        </div>
-      </div>
-      <div class="ip-resultado" aria-live="polite">
-        @if (cliente()?.categoria === 'mono') {
-          <span>Es monotributista: no liquida IVA.</span>
-        } @else {
-          @if (proyectada(); as p) {
-            <span>{{ !p.a_pagar && p.a_favor ? 'Tiene a favor' : 'Tiene que pagar' }}</span>
-            <strong>$ {{ p.a_pagar || p.a_favor | importe }}</strong>
-            <small>Con datos al {{ p.hasta | fecha }}</small>
-          } @else {
-            <span>{{ cliente() ? nombreMes(mesProyeccion()) + ' todavía no tiene proyección' : 'Elegí un cliente para empezar' }}</span>
-          }
-          <button type="button" class="ip-boton" [disabled]="!cliente() || ocupada()" (click)="proyectar()">{{ proyectada() ? 'Ver la proyección →' : 'Hacer la proyección →' }}</button>
-        }
-      </div>
-    </section>
-
     <div class="in-cab">
       <div>
         <h2 class="mf-titulo-pantalla m-0">Liquidación del mes</h2>
@@ -186,7 +151,7 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
             }
           </div>
           @if (futuro()) { <p class="in-nota in-nota-error" role="alert">Ese mes todavía no empezó.</p> }
-          @else if (periodo() === esteMes) { <p class="in-nota in-nota-aviso">El mes todavía no terminó: lo que se baje puede estar incompleto. Para saber cuánto IVA va a pagar, usá la proyección, arriba.</p> }
+          @else if (periodo() === esteMes) { <p class="in-nota in-nota-aviso">El mes todavía no terminó: lo que se baje puede estar incompleto. Para saber cuánto IVA va a pagar, hacé una proyección.</p> }
         </section>
 
         <section class="mf-panel" aria-labelledby="t-estado" aria-live="polite">
@@ -225,6 +190,9 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
           </p>
           <button type="button" class="mf-btn nc-boton" [disabled]="!listo() || ocupada()" (click)="avanzar()">{{ boton() }}</button>
           <span class="nc-atajo mf-tenue" aria-hidden="true"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+          @if (cliente()?.categoria !== 'mono') {
+            <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" title="Cuánto IVA va a pagar con lo registrado hasta hoy" [disabled]="!listo() || ocupada()" (click)="proyectar()">{{ proyectada() ? 'Ver la proyección de IVA' : 'Crear una proyección de IVA' }}</button>
+          }
         </div>
       </div>
     </div>
@@ -287,9 +255,7 @@ export class Liquidaciones {
   protected readonly nivel = computed<Nivel>(() => this.actual()?.estado ?? 'nada');
   /** Lo que falta o hay que mirar. Si todavía no se empezó, lo que conviene cargar antes. */
   protected readonly puntos = computed(() => this.actual()?.problemas ?? this.previos());
-  /** El mes de la proyección es aparte del que se liquida: arranca en el que está en curso. */
-  protected readonly mesProyeccion = signal(this.esteMes);
-  protected readonly proyectada = computed(() => this.proyecciones().find((p) => p.cliente_id === this.clienteId() && p.periodo === this.mesProyeccion()));
+  protected readonly proyectada = computed(() => this.proyecciones().some((p) => p.cliente_id === this.clienteId() && p.periodo === this.periodo()));
   protected readonly listo = computed(() => !!this.cliente() && !!this.periodo() && !this.futuro());
   protected readonly boton = computed(() => {
     const a = this.actual();
@@ -346,9 +312,9 @@ export class Liquidaciones {
 
   /** La proyección va aparte: no empieza ni cambia la liquidación del mes. */
   protected async proyectar(): Promise<void> {
-    if (!this.cliente()) return;
+    if (!this.listo()) return;
     await this.hacer(async () => {
-      const { id } = await this.api.abrirProyeccion(this.clienteId(), this.mesProyeccion());
+      const { id } = await this.api.abrirProyeccion(this.clienteId(), this.periodo());
       await this.router.navigate(['/proyecciones', id]);
     });
   }

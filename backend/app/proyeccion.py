@@ -122,6 +122,11 @@ def fin_de_mes(periodo: str) -> str:
     return f"{periodo}-{calendar.monthrange(anio, mes)[1]:02d}"
 
 
+def _tope(periodo: str) -> str:
+    """El último día que se puede elegir: de mañana en adelante todavía no hay nada registrado."""
+    return min(fin_de_mes(periodo), date.today().isoformat())
+
+
 def _bajado(liq: dict) -> str | None:
     """Cuándo se bajaron los libros. Lo que se cargó en Xubio después no está."""
     dias = [a["cargado"] for a in liq["archivos"] if a["clase"] in ("ventas", "compras")]
@@ -136,6 +141,8 @@ def _fecha(liq: dict, hasta: str | None) -> str:
         return dia if dia.startswith(periodo) else fin_de_mes(periodo)
     if not almacen.fecha_valida(hasta) or not hasta.startswith(periodo + "-"):
         raise ValueError(f"La fecha tiene que ser un día de {_mes(periodo)}.")
+    if hasta > _tope(periodo):
+        raise ValueError(f"No se puede proyectar después de hoy, {_dia(_tope(periodo))}: todavía no hay datos.")
     return hasta
 
 
@@ -170,7 +177,8 @@ def _previo(liq: dict) -> dict | None:
 def calcular(liq: dict, hasta: str | None = None) -> dict:
     if calculo.es_monotributista(liq):
         raise ValueError(_NO_LIQUIDA)
-    hasta = _fecha(liq, hasta or liq.get("hasta"))
+    guardada = liq.get("hasta")
+    hasta = _fecha(liq, hasta or (min(guardada, _tope(liq["periodo"])) if guardada else None))
     libros = {k: [c for c in liq["comprobantes"][k] if c["fecha"] <= hasta] for k in ("ventas", "compras")}
     movimientos, fuente = _movimientos(liq, hasta)
     # Pasan como del organismo: la cuenta es la misma que la de la liquidación.
@@ -201,7 +209,7 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
         faltan.append("las retenciones y percepciones de IVA")
     al = _bajado(liq)
     return {
-        "hasta": hasta, "desde": f"{liq['periodo']}-01", "fin": fin_de_mes(liq["periodo"]), "iva": iva, "a_favor": a_favor,
+        "hasta": hasta, "desde": f"{liq['periodo']}-01", "fin": fin_de_mes(liq["periodo"]), "tope": _tope(liq["periodo"]), "iva": iva, "a_favor": a_favor,
         "renglones": [{"nombre": n, "importe": i + 0, "signo": s, "clase": c, "parrafo": 0 if k == len(renglones) - 1 else 1 if k < 4 else 2}
                       for k, (n, i, s, c) in enumerate(renglones)],
         "cantidad": {k: len(v) for k, v in libros.items()}, "fuente": fuente, "faltan": faltan,
