@@ -183,15 +183,21 @@ const ESTADOS: Record<Nivel, { marca: string; texto: string }> = {
         </section>
 
         <div class="mf-panel nc-ejecutar">
-          <p class="m-0 min-w-0 flex-1 text-sm">
-            <strong>{{ cliente()?.nombre ?? 'Ningún cliente' }}</strong>
+          <div class="nc-quien">
+            @if (periodo(); as m) { <span class="in-mes" data-nivel="nada" aria-hidden="true"><strong>{{ m | mesCorto }}</strong><span>{{ m.slice(0, 4) }}</span></span> }
+            <p>
+              <strong>{{ cliente()?.nombre ?? 'Elegí un cliente' }}</strong>
+              <span class="mf-tenue">{{ periodo() ? (periodo() | periodo) : 'Falta elegir el mes' }}</span>
+            </p>
             @if (cliente()?.sirtac) { <span class="lq-chip-sirtac lq-chip-mini" title="El Excel lleva la hoja «Sirtac» y el bot de ARCA la baja">Con SIRTAC</span> }
-            @if (periodo()) { <span class="mf-tenue"> · {{ periodo() | periodo }}</span> } @else { <span class="mf-tenue"> · falta elegir el mes</span> }
-          </p>
-          <button type="button" class="mf-btn nc-boton" [disabled]="!listo() || ocupada()" (click)="avanzar()">{{ boton() }}</button>
-          <span class="nc-atajo mf-tenue" aria-hidden="true"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+          </div>
+          <button type="button" class="mf-btn nc-boton" title="También con Ctrl + Enter" [disabled]="!listo() || ocupada()" (click)="avanzar()">{{ boton() }}</button>
           @if (cliente()?.categoria !== 'mono') {
-            <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" title="Cuánto IVA va a pagar con lo registrado hasta hoy" [disabled]="!listo() || ocupada()" (click)="proyectar()">{{ proyectada() ? 'Ver la proyección de IVA' : 'Crear una proyección de IVA' }}</button>
+            <button type="button" class="nc-proy" [disabled]="!listo() || ocupada()" (click)="proyectar()">
+              <span class="nc-proy-icono" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6" /></svg></span>
+              <span class="nc-proy-texto"><strong>{{ proyectada() ? 'Ver la proyección de IVA' : 'Proyección de IVA' }}</strong><span>Cuánto va a pagar con lo registrado hasta hoy</span></span>
+              <span aria-hidden="true">→</span>
+            </button>
           }
         </div>
       </div>

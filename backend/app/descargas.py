@@ -99,10 +99,11 @@ def _un_sitio(sitio: str, liq: dict, cliente: dict) -> None:
     cuenta = _cuenta(sitio, cliente["id"])
     if not cuenta:
         return _marcar(sitio, "error", f"Falta la clave de {SITIOS[_cuenta_de(sitio)][0]} en Clientes.")
+    es_proyeccion = liq["id"].startswith("proy_")
     pedido = Pedido(cliente=cliente["nombre"], cuit=cliente["cuit"], periodo=liq["periodo"], usuario=cuenta[0], clave=cuenta[1],
                     jurisdicciones=[int(j["codigo"]) for j in liq["jurisdicciones"]], sirtac=bool(liq.get("sirtac")), iva=liq.get("categoria") != "mono",
                     avisar=lambda t: _anotar(f"{nombre}: {t}"), cancelar=_cancelar,
-                    visible=liq["id"].startswith("proy_"))  # La proyección es la única que se hace con Chrome a la vista.
+                    por_provincia=not es_proyeccion, visible=es_proyeccion)  # La proyección es la única que se hace con Chrome a la vista.
     cancelado = False
     try:
         correr(pedido, lambda: (bot.bajar_saldos if sitio == SOLO_SALDOS else bot.bajar)(pedido))

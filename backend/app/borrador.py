@@ -37,6 +37,7 @@ FORMATOS = {"importe": CONTABLE, "dos": "#,##0.00", "coef": "0.0000", "pct": "0.
             "pcont": '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@'}
 
 _FINO, _MEDIO = Side(style="thin"), Side(style="medium")
+_CELESTE = Side(style="thin", color="8FD3EE")
 _CAJA = Border(left=_FINO, right=_FINO, top=_FINO, bottom=_FINO)
 _AZUL = PatternFill("solid", start_color="004874")
 _CENTRO = Alignment(horizontal="center", vertical="center")
@@ -74,14 +75,14 @@ ESTILOS: dict[str, dict] = {
     "ptotalc": {"fill": PatternFill("solid", start_color="D6DCE4"), "alignment": _CENTRO},
     "lderecha": {"border": Border(right=_FINO)},
     # Proyección de IVA, la hoja que recibe el cliente.
-    "ytitulo": {"font": Font(bold=True, size=20, color="1B2F57"), "alignment": _CENTRO},
-    "yrotulo": {"font": Font(size=10, color="556274")},
-    "ydato": {"font": Font(bold=True, size=11)},
-    "yseccion": {"font": Font(bold=True, size=11, color="FFFFFF"), "fill": PatternFill("solid", start_color="1B2F57")},
-    "yfila": {"border": Border(bottom=Side(style="thin", color="D5DEEE"))},
-    "ysub": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EAF0FB")},
-    "ytotal": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="6D28D9"), "alignment": Alignment(vertical="center")},
-    "yfavor": {"font": Font(bold=True, size=15, color="FFFFFF"), "fill": PatternFill("solid", start_color="276749"), "alignment": Alignment(vertical="center")},
+    "ytitulo": {"font": Font(bold=True, size=14), "fill": PatternFill("solid", start_color="F1EBEB"), "alignment": Alignment(vertical="center", indent=1),
+                "border": Border(*[Side(style="thin", color="C9BFBF")] * 4)},
+    "yrotulo": {"font": Font(bold=True, size=11)},
+    "ycab": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="DFF3FC"), "alignment": Alignment(vertical="center"),
+             "border": Border(left=_CELESTE, top=_CELESTE, bottom=_CELESTE)},
+    "ycabd": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="DFF3FC"), "alignment": Alignment(horizontal="right", vertical="center"),
+              "border": Border(right=_CELESTE, top=_CELESTE, bottom=_CELESTE)},
+    "yfila": {"border": Border(bottom=Side(style="thin", color="A6A6A6")), "alignment": Alignment(vertical="center")},
     "ynota": {"font": Font(italic=True, size=9, color="556274")},
     "yfalta": {"font": Font(bold=True, size=9, color="9B2C2C")},
     # La tabla de la hoja «Sirtac», como la muestra SIFERE.

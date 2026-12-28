@@ -19,7 +19,6 @@ from .periodos import mes_anterior
 
 IVA_ARCA = ("arca", "arca_sire")
 DE_XUBIO = ("ventas", "compras", "xubio_retper")
-PARRAFOS = {1: "Primer párrafo · saldo técnico", 2: "Segundo párrafo · libre disponibilidad"}
 _NO_LIQUIDA = "El cliente es monotributista: no liquida IVA."
 
 
@@ -189,19 +188,19 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
     iva = calculo.posicion_iva(liq, libros["ventas"], libros["compras"], creditos)
 
     a_favor = iva["saldo_tecnico"] + iva["saldo_libre"]
-    # Todo en positivo: el signo dice si suma o resta, y el último renglón, si paga o le queda a favor.
+    # Los renglones y los signos de la «Posición IVA» de Xubio: en negativo va lo que descuenta o queda a favor del cliente.
     renglones = [
-        ("IVA Débito Fiscal", iva["debito"], "", ""),
-        ("IVA Crédito Fiscal", iva["credito"], "−", ""),
-        ("Saldo técnico a favor del período anterior", iva["tecnico_anterior"], "−", ""),
-        ("Saldo técnico a favor del contribuyente", iva["saldo_tecnico"], "", "subtotal") if iva["saldo_tecnico"]
-        else ("Saldo técnico a favor de ARCA", max(-iva["primer_parrafo"], calculo.CERO), "", "subtotal"),
-        ("Retenciones de IVA sufridas", iva["retenciones"], "−", ""),
-        ("Percepciones de IVA sufridas", iva["percepciones"], "−", ""),
-        ("Saldo de libre disponibilidad del período anterior", iva["libre_anterior"], "−", ""),
-        *([("Compensaciones", iva["compensaciones"], "−", "")] if iva["compensaciones"] else []),
-        ("Saldo de libre disponibilidad a favor del contribuyente", iva["saldo_libre"], "", "subtotal"),
-        ("IVA a favor", a_favor, "", "favor") if a_favor and not iva["a_pagar"] else ("IVA a pagar", iva["a_pagar"], "", "total"),
+        ("IVA Débito Fiscal", iva["debito"]),
+        ("IVA Crédito Fiscal", -iva["credito"]),
+        ("IVA Saldo a Favor del período anterior", -iva["tecnico_anterior"]),
+        ("IVA Saldo Técnico a Favor del Contribuyente", -iva["saldo_tecnico"]),
+        ("IVA Saldo técnico a favor de la ARCA", max(-iva["primer_parrafo"], calculo.CERO)),
+        ("Retención de IVA Sufrida", -iva["retenciones"]),
+        ("Percepción de IVA Sufrida", -iva["percepciones"]),
+        ("IVA Saldo a Favor de Libre Disponibilidad del Período Anterior", -iva["libre_anterior"]),
+        *([("Compensaciones", -iva["compensaciones"])] if iva["compensaciones"] else []),
+        ("IVA Saldo a Favor de Libre Disponibilidad del Período", -iva["saldo_libre"]),
+        ("IVA Saldo del impuesto a favor de la ARCA", iva["a_pagar"]),
     ]
     clases = {a["clase"]: a for a in liq["archivos"]}
     faltan = [calculo.TITULOS[c] for c in ("ventas", "compras") if c not in clases and not liq["comprobantes"][c]]
@@ -210,40 +209,33 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
     al = _bajado(liq)
     return {
         "hasta": hasta, "desde": f"{liq['periodo']}-01", "fin": fin_de_mes(liq["periodo"]), "tope": _tope(liq["periodo"]), "iva": iva, "a_favor": a_favor,
-        "renglones": [{"nombre": n, "importe": i + 0, "signo": s, "clase": c, "parrafo": 0 if k == len(renglones) - 1 else 1 if k < 4 else 2}
-                      for k, (n, i, s, c) in enumerate(renglones)],
+        "renglones": [{"nombre": n, "importe": i + 0} for n, i in renglones],
         "cantidad": {k: len(v) for k, v in libros.items()}, "fuente": fuente, "faltan": faltan,
         "cargado": al, "vieja": bool(al and al[:10] < hasta), "saldos": _saldos(liq),
     }
 
 
 def _hoja(liq: dict, p: dict) -> borrador.Hoja:
-    """La hoja para mandarle al cliente: la misma que se ve en la vista previa y que baja en Excel."""
-    h = borrador.Hoja("Proyección IVA", [17, 15, 36, 23])
+    """La hoja para mandarle al cliente, como la «Posición IVA» de Xubio: la misma que se ve en la vista previa y que baja en Excel."""
+    h = borrador.Hoja("Posición IVA", [17, 15, 32, 20])
     h.grilla = False
-    h.poner("B1", "Proyección de IVA", "ytitulo", hasta="D3")
+    h.poner("A5", "Posición IVA", "ytitulo", hasta="D5")
+    h.altos[5] = 24
     c = liq["cuit"]
-    for f, (rotulo, dato) in enumerate((("Cliente", liq["cliente"]), ("CUIT", f"{c[:2]}-{c[2:10]}-{c[10:]}"), ("Período", _mes(liq["periodo"])),
-                                        ("Datos hasta el", _dia(p["hasta"]))), start=5):
+    for f, (rotulo, dato) in enumerate((("Cliente:", liq["cliente"]), ("CUIT:", f"{c[:2]}-{c[2:10]}-{c[10:]}"), ("Período:", _mes(liq["periodo"])),
+                                        ("Datos hasta el:", _dia(p["hasta"]))), start=7):
         h.poner(f"A{f}", rotulo, "yrotulo")
-        h.poner(f"B{f}", dato, "ydato", hasta=f"D{f}", texto=True)
-    f, parrafo = 10, None
-    for r in p["renglones"]:
-        if r["parrafo"] != parrafo:
-            parrafo = r["parrafo"]
-            f += f > 10
-            if parrafo:
-                h.poner(f"A{f}", PARRAFOS[parrafo], "yseccion", hasta=f"D{f}")
-                f += 1
-        estilo = {"": "yfila", "subtotal": "ysub", "total": "ytotal", "favor": "yfavor"}[r["clase"]]
-        h.poner(f"A{f}", f"{r['signo']} {r['nombre']}".strip(), estilo, hasta=f"C{f}")
-        h.poner(f"D{f}", float(r["importe"]), estilo, "dos")
-        if not parrafo:
-            h.altos[f] = 30
-        f += 1
-    h.poner(f"A{f + 1}", "Es una estimación con lo registrado hasta esa fecha. Puede cambiar al cerrar el mes.", "ynota", hasta=f"D{f + 1}")
+        h.poner(f"B{f}", dato, hasta=f"D{f}", texto=True)
+    h.poner("A12", "Categoría", "ycab", hasta="C12")
+    h.poner("D12", "Saldo", "ycabd")
+    h.altos[12] = 20
+    for f, r in enumerate(p["renglones"], start=13):
+        h.poner(f"A{f}", r["nombre"], "yfila", hasta=f"C{f}")
+        h.poner(f"D{f}", float(r["importe"]), "yfila", "dos")
+        h.altos[f] = 21
+    h.poner(f"A{f + 2}", "Es una estimación con lo registrado hasta esa fecha. Puede cambiar al cerrar el mes.", "ynota", hasta=f"D{f + 2}")
     if p["faltan"]:
-        h.poner(f"A{f + 2}", f"Todavía falta: {', '.join(p['faltan'])}.", "yfalta", hasta=f"D{f + 2}")
+        h.poner(f"A{f + 3}", f"Todavía falta: {', '.join(p['faltan'])}.", "yfalta", hasta=f"D{f + 3}")
     return h
 
 

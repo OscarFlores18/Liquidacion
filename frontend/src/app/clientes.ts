@@ -47,7 +47,7 @@ const plano = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerC
       <div class="ej-cab-info">
         <h2 class="mf-titulo-pantalla">Clientes</h2>
       </div>
-      <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [attr.aria-expanded]="cargando()" (click)="cargando.set(!cargando())">Cargar desde Excel o texto</button>
+      <button type="button" class="mf-btn mf-btn-suave mf-btn-chico" [attr.aria-expanded]="cargando()" (click)="cargando.set(!cargando())">Cargar varios con Excel</button>
       <button type="button" class="mf-btn mf-btn-chico" (click)="elegir(null)">Nuevo cliente</button>
     </div>
 

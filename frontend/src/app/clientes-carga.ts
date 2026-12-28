@@ -24,7 +24,7 @@ const ROTULOS: Record<ClienteLeido['estado'], [string, string]> = {
   template: `
     <section class="mf-panel mf-panel-acento" aria-labelledby="t-carga">
       <div class="mf-panel-titulo">
-        <h2 id="t-carga">Cargar clientes</h2>
+        <h2 id="t-carga">Cargar varios clientes</h2>
         <div class="ps-partes cl-modos" role="group" aria-label="Desde dónde">
           <button type="button" [attr.aria-pressed]="modo() === 'excel'" (click)="pasarA('excel')">Excel</button>
           <button type="button" [attr.aria-pressed]="modo() === 'texto'" (click)="pasarA('texto')">Texto</button>
@@ -35,12 +35,12 @@ const ROTULOS: Record<ClienteLeido['estado'], [string, string]> = {
       <div class="cl-carga">
         <div class="cl-entrada">
           @if (modo() === 'excel') {
-            <app-zona [titulo]="archivo()?.name ?? 'Soltá acá el Excel de clientes'" [ayuda]="archivo() ? 'Tocá para elegir otro' : 'O tocá para elegirlo: .xlsx, .xls o .csv'"
+            <div class="cl-paso"><span class="mf-paso-num" aria-hidden="true">1</span>
+              <span><strong>Bajá el modelo y completalo</strong><small>Una fila por cliente. Trae un ejemplo.</small></span>
+              <button type="button" class="mf-btn mf-btn-chico" (click)="bajarModelo()">Descargar modelo</button></div>
+            <div class="cl-paso"><span class="mf-paso-num" aria-hidden="true">2</span><strong>Subilo acá</strong></div>
+            <app-zona [titulo]="archivo()?.name ?? 'Soltá acá el Excel completado'" [ayuda]="archivo() ? 'Tocá para elegir otro' : 'O tocá para elegirlo'"
               tipos=".xlsx,.xlsm,.xls,.csv,.txt,.json" [ocupada]="leyendo()" (archivos)="elegir($event[0])" />
-            <p class="mf-ayuda">
-              Una fila por cliente: nombre, CUIT, coeficientes, alícuotas y las claves de AGIP, ARBA y ARCA. Entran todos juntos.
-              <button type="button" class="mf-btn-link" (click)="bajarModelo()">Descargar Excel modelo</button>
-            </p>
           } @else {
             <textarea class="mf-input cl-texto" rows="9" spellcheck="false" autocomplete="off" aria-label="Texto con los clientes"
               [placeholder]="ejemplo" [value]="texto()" (input)="escribir($any($event.target).value)"></textarea>

@@ -227,7 +227,7 @@ export interface Proyeccion {
   fin: string;
   /** El último día que se puede elegir: hoy, o el cierre si el mes ya terminó. */
   tope: string;
-  renglones: { nombre: string; importe: number; signo: '' | '−'; clase: '' | 'subtotal' | 'total' | 'favor'; parrafo: 0 | 1 | 2 }[];
+  renglones: { nombre: string; importe: number }[];
   cantidad: { ventas: number; compras: number };
   /** De dónde salen las retenciones y percepciones; vacío si no se cargaron. */
   fuente: 'ARCA' | 'Xubio' | '';

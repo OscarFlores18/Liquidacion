@@ -61,6 +61,7 @@ class Pedido:
     ddjj: dict[int, dict[str, float]] = field(default_factory=dict)
     # Si liquida IVA: el monotributista no.
     iva: bool = True
+    por_provincia: bool = True  # Ventas por Provincia: reparte IIBB, la proyección de IVA no lo usa.
     # Saldos de IVA a favor del mes anterior, según Xubio: (técnico, libre disponibilidad).
     saldos_iva: tuple[float, float] | None = None
     # Lo que dice el Padrón Web: {921: (alta, cese)}, con fechas ISO.

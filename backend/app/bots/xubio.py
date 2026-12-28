@@ -315,7 +315,8 @@ def bajar(pedido: Pedido) -> None:
         _entrar(page, pedido)
         _elegir_empresa(page, pedido)
         pedido.intentar("Libro IVA Ventas", page, lambda: _libro(page, pedido, "Ventas"))
-        pedido.intentar("Ventas por Provincia", page, lambda: _ventas_por_provincia(page, pedido))
+        if pedido.por_provincia:
+            pedido.intentar("Ventas por Provincia", page, lambda: _ventas_por_provincia(page, pedido))
         pedido.intentar("Libro IVA Compras", page, lambda: _libro(page, pedido, "Compras"))
         pedido.intentar("Retenciones y Percepciones", page, lambda: _retenciones_y_percepciones(page, pedido))
         if pedido.iva:

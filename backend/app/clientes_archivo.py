@@ -411,6 +411,9 @@ def combinar(traido: dict, guardados: list[dict]) -> tuple[dict | None, dict, li
     else:
         base = anteriores or {c: {"codigo": c, "coeficiente": 0.0, "alicuota": a} for c, a in ALICUOTA_HABITUAL.items()}
         filas = [{**j, **{k: v for k, v in traido["jurisdicciones"].get(c, {}).items() if k == "alicuota"}} for c, j in sorted(base.items())]
+    # 0,03 en una columna de porcentaje es 0,03 %: casi seguro quisieron poner 3.
+    avisos += [f"{JURISDICCIONES[j['codigo']]}: la alícuota quedaría en {_n(j['alicuota'])} %. Si es el {_n(j['alicuota'] * 100)} %, poné {_n(j['alicuota'] * 100)}."
+               for j in filas if 0 < j["alicuota"] < 0.1]
     suma = round(sum(j["coeficiente"] for j in filas), 6)
     if filas and all(j.get("nueva") for j in filas):
         pass  # Todas recién abiertas: todavía no hay coeficientes.
@@ -455,26 +458,20 @@ def diferencias(previo: dict, datos: dict) -> list[str]:
 
 OTRAS = "Otras jurisdicciones"
 _FILAS = 1000  # Hasta dónde llegan los formatos y las listas.
-_AYUDA = [
-    ("Columna", "Qué va"),
-    ("Nombre", "Igual que figura en Xubio. Una fila por cliente."),
-    ("CUIT", "El del cliente, con o sin guiones. Si ya está cargado, se actualizan sus datos."),
-    ("Categoría", "Responsable Inscripto o Monotributista. Vacío: Responsable Inscripto."),
-    ("SIRTAC", "Sí, si le hacen retenciones de tarjetas. Vacío: queda como está."),
-    ("Coeficiente", "Uno por jurisdicción. Entre todos suman 1. Ejemplo: 0,6 y 0,4. Si es una provincia recién abierta: Nueva."),
-    ("Alícuota %", "La de Ingresos Brutos. Ejemplo: 3 para el 3 %."),
-    ("Otras provincias", f"En la hoja «{OTRAS}»: una fila por provincia, repitiendo el CUIT del cliente."),
-    ("Usuario y clave", "Los usan los bots. El usuario es el CUIT con el que se entra al sitio, que puede ser el de otra persona. Hacen falta los dos."),
-    ("Clave vacía", "Queda la que ya estaba guardada."),
-    ("Xubio", "No va acá: es una sola para todo el estudio y se carga en la página, en Clientes."),
-    ("Importante", "En la planilla las claves quedan a la vista. Después de cargarla, borrá el archivo."),
-]
+_AYUDA = (
+    "1. Completá la hoja «Clientes», una fila por cliente. Solo hacen falta las columnas azules.",
+    "2. El nombre va igual que en Xubio. Los coeficientes de cada cliente suman 1. La alícuota va sin el signo: 3 para el 3 %.",
+    "3. Verde: las claves que usan los bots. El usuario es el CUIT con el que se entra al sitio. Si las dejás vacías, se cargan después en la página.",
+    f"4. Si tiene otra provincia, va en la hoja «{OTRAS}», con el CUIT del cliente.",
+    "5. Subilo en Clientes, «Cargar varios con Excel»: primero muestra qué leyó y después guarda. Si trae claves, borrá el archivo al terminar.",
+)
+_AZUL, _VERDE, _GRIS = "1D4ED8", "15803D", "64748B"
 # Datos inventados: la hoja «Ejemplo» no se carga.
 _EJEMPLO = [
     {"nombre": "EMPRESA EJEMPLO SRL", "cuit": "30712345671", "sirtac": True,
      "jurisdicciones": [{"codigo": 901, "coeficiente": 0.6, "alicuota": 3}, {"codigo": 902, "coeficiente": 0.4, "alicuota": 1.5}],
      "claves": {s: {"usuario": "20123456786", "clave": f"clave-de-{s}"} for s in SISTEMAS}},
-    {"nombre": "OTRA EMPRESA SA", "cuit": "30500000015", "jurisdicciones": [{"codigo": 901, "coeficiente": 1, "alicuota": 3}],
+    {"nombre": "OTRA EMPRESA SA", "cuit": "30500000011", "jurisdicciones": [{"codigo": 901, "coeficiente": 1, "alicuota": 3}],
      "claves": {s: {"usuario": "27123456780", "clave": f"clave-de-{s}"} for s in ("agip", "arca")}},
 ]
 
@@ -483,14 +480,19 @@ def _con_guiones(cuit: str) -> str:
     return f"{cuit[:2]}-{cuit[2:10]}-{cuit[10:]}" if len(cuit) == 11 and cuit.isdigit() else cuit
 
 
-def _titulos(hoja, congelar: str) -> None:
-    hoja.row_dimensions[1].height = 32
+def _titulos(hoja, congelar: str, color=lambda titulo: _AZUL) -> None:
+    hoja.row_dimensions[1].height = 36
     hoja.freeze_panes = congelar
     for celda in hoja[1]:
         if celda.value:
             celda.font = Font(bold=True, color="FFFFFF")
-            celda.fill = PatternFill("solid", fgColor="1B2F57")
-            celda.alignment = Alignment(vertical="center", wrap_text=True)
+            celda.fill = PatternFill("solid", fgColor=color(celda.value))
+            celda.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+
+def _color(titulo: str) -> str:
+    """Azul, lo que hace falta; verde, las claves; gris, lo que casi nunca se toca."""
+    return _VERDE if titulo.split()[0].lower() in SISTEMAS else _GRIS if titulo in ("Categoría", "SIRTAC") else _AZUL
 
 
 def _lista(hoja, columna: str, formula: str) -> None:
@@ -499,35 +501,53 @@ def _lista(hoja, columna: str, formula: str) -> None:
     hoja.add_data_validation(lista)
 
 
+def _avisar(hoja, columna: str, formula: str, texto: str) -> None:
+    """Excel avisa al escribir algo que parece un error, pero deja seguir."""
+    regla = DataValidation(type="custom", formula1=formula.format(c=f"{columna}2"), allow_blank=True, errorStyle="warning",
+                           errorTitle="Fijate", error=texto, showErrorMessage=True)
+    regla.add(f"{columna}2:{columna}{_FILAS}")
+    hoja.add_data_validation(regla)
+
+
+def _avisar_numeros(hoja, coeficiente: str, alicuota: str) -> None:
+    _avisar(hoja, coeficiente, 'OR({c}="Nueva",AND(ISNUMBER({c}),{c}>=0,{c}<=1))', "El coeficiente va de 0 a 1. Por ejemplo: 0,6")
+    _avisar(hoja, alicuota, "AND(ISNUMBER({c}),OR({c}=0,{c}>=0.1))", "Para el 3 % poné 3, sin el signo.")
+
+
 def _hoja_clientes(hoja, clientes: list[dict], codigos: list[int], filas: int) -> None:
-    titulos = ["Nombre", "CUIT", "Categoría", "SIRTAC"]
+    titulos = ["Nombre", "CUIT"]
     for codigo in codigos:
         titulos += [f"{JURISDICCIONES[codigo]} coeficiente", f"{JURISDICCIONES[codigo]} alícuota %"]
     for s in SISTEMAS:
         titulos += [f"{s.upper()} usuario", f"{s.upper()} clave"]
+    titulos += ["Categoría", "SIRTAC"]
     hoja.append(titulos)
     for c in clientes:
         por_codigo = {j["codigo"]: j for j in c["jurisdicciones"]}
-        fila = [c["nombre"], _con_guiones(c["cuit"]),
-                "Monotributista" if c.get("categoria") == "mono" else "Responsable Inscripto", "Sí" if c.get("sirtac") else "No"]
+        fila = [c["nombre"], _con_guiones(c["cuit"])]
         for codigo in codigos:
             j = por_codigo.get(codigo, {})
             fila += ["Nueva" if j.get("nueva") else j.get("coeficiente"), j.get("alicuota")]
         for s in SISTEMAS:
             cuenta = (c.get("claves") or {}).get(s, {})
             fila += [_con_guiones(cuenta.get("usuario") or "") or None, cuenta.get("clave")]
+        fila += ["Monotributista" if c.get("categoria") == "mono" else "Responsable Inscripto", "Sí" if c.get("sirtac") else "No"]
         hoja.append(fila)
         for celda in hoja[hoja.max_row]:
             if isinstance(celda.value, str):
                 celda.data_type = "s"  # Un nombre que empieza con «=» no es una fórmula.
-    _titulos(hoja, "B2")
+    _titulos(hoja, "B2", _color)
+    anchos = {"Nombre": 36, "CUIT": 16, "Categoría": 22, "SIRTAC": 9}
     for i, titulo in enumerate(titulos, 1):
-        hoja.column_dimensions[get_column_letter(i)].width = 40 if i == 1 else 24 if i == 3 else 10 if i == 4 else 17 if i == 2 or i > 4 + 2 * len(codigos) else 14
+        letra = get_column_letter(i)
+        hoja.column_dimensions[letra].width = anchos.get(titulo) or (13 if "coeficiente" in titulo or "%" in titulo else 16)
         formato = "0.0000" if titulo.endswith("coeficiente") else "0.00" if titulo.endswith("%") else "@"
         for n in range(2, max(hoja.max_row, filas) + 1):
             hoja.cell(n, i).number_format = formato
-    _lista(hoja, "C", '"Responsable Inscripto,Monotributista"')
-    _lista(hoja, "D", '"Sí,No"')
+        if titulo.endswith("coeficiente"):
+            _avisar_numeros(hoja, letra, get_column_letter(i + 1))
+    _lista(hoja, get_column_letter(len(titulos) - 1), '"Responsable Inscripto,Monotributista"')
+    _lista(hoja, get_column_letter(len(titulos)), '"Sí,No"')
 
 
 def modelo(clientes: list[dict]) -> bytes:
@@ -544,19 +564,16 @@ def modelo(clientes: list[dict]) -> bytes:
         otras.column_dimensions[letra].width = ancho
         for n in range(2, _FILAS + 1):
             otras[f"{letra}{n}"].number_format = formato
-    ayuda = libro.create_sheet("Cómo se completa")
-    for fila in _AYUDA:
-        ayuda.append(fila)
-    ayuda["D1"] = "Jurisdicciones"
-    for n, nombre in enumerate(JURISDICCIONES.values(), 2):
-        ayuda[f"D{n}"] = nombre
-    _titulos(ayuda, "A2")
-    for letra, ancho in (("A", 22), ("B", 95), ("D", 24)):
-        ayuda.column_dimensions[letra].width = ancho
-    for (celda,) in ayuda.iter_rows(min_row=2, max_row=len(_AYUDA), min_col=2, max_col=2):
-        celda.alignment = Alignment(vertical="top", wrap_text=True)
-    _lista(otras, "B", f"'{ayuda.title}'!$D$2:$D${len(JURISDICCIONES) + 1}")
-    _hoja_clientes(libro.create_sheet("Ejemplo"), _EJEMPLO, [901, 902], 3)
+    _avisar_numeros(otras, "C", "D")
+    ejemplo = libro.create_sheet("Ejemplo")
+    _hoja_clientes(ejemplo, _EJEMPLO, [901, 902], 3)
+    for n, texto in enumerate(_AYUDA, 6):
+        ejemplo[f"A{n}"] = texto
+    # Los nombres de la lista desplegable de provincias, a un costado y ocultos.
+    for n, nombre in enumerate(JURISDICCIONES.values(), 1):
+        ejemplo[f"Z{n}"] = nombre
+    ejemplo.column_dimensions["Z"].hidden = True
+    _lista(otras, "B", f"'{ejemplo.title}'!$Z$1:$Z${len(JURISDICCIONES)}")
     salida = io.BytesIO()
     libro.save(salida)
     return salida.getvalue()

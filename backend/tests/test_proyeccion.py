@@ -23,14 +23,14 @@ def percepcion(fecha, importe, clase="xubio_retper"):
             "fecha": fecha, "cuit": "30500000015", "nombre": "X", "numero": "1", "importe": importe}
 
 
-def crear(periodo="2026-11", tecnico=795.90, libre=6792.86, movimientos=None, categoria="ri"):
+def crear(periodo="2026-11", tecnico=150.25, libre=2500.75, movimientos=None, categoria="ri"):
     cliente = next(iter(almacen.clientes()), None) or almacen.guardar_cliente(
         {"nombre": "PRUEBA SRL", "cuit": CUIT, "categoria": categoria, "jurisdicciones": [{"codigo": 901, "coeficiente": 1, "alicuota": 3}]})
     liq = almacen.crear_liquidacion(cliente["id"], periodo)
     liq["iva"].update(saldo_tecnico=tecnico, saldo_libre=libre)
-    liq["comprobantes"].update(ventas=[comprobante(f"{periodo}-05", 9095167.50), comprobante(f"{periodo}-20", 1000)],
-                               compras=[comprobante(f"{periodo}-06", 7199595.92), comprobante(f"{periodo}-21", 400)])
-    liq["movimientos"] = movimientos if movimientos is not None else [percepcion(f"{periodo}-07", 3420), percepcion(f"{periodo}-22", 100)]
+    liq["comprobantes"].update(ventas=[comprobante(f"{periodo}-05", 800000.50), comprobante(f"{periodo}-20", 1000)],
+                               compras=[comprobante(f"{periodo}-06", 600000.25), comprobante(f"{periodo}-21", 400)])
+    liq["movimientos"] = movimientos if movimientos is not None else [percepcion(f"{periodo}-07", 1200), percepcion(f"{periodo}-22", 100)]
     liq["archivos"] = [{"clase": c, "nombre": c, "cantidad": 1, "cargado": f"{periodo}-15T10:00:00"} for c in ("ventas", "compras", "xubio_retper")]
     return almacen.guardar_liquidacion(liq)
 
@@ -41,14 +41,14 @@ def renglon(p, nombre):
 
 def test_la_percepcion_y_los_saldos_anteriores_descuentan():
     p = proyeccion.calcular(crear(), "2026-11-10")
-    assert renglon(p, "Saldo técnico a favor de ARCA") == 1894775.68
-    assert renglon(p, "Percepciones de IVA sufridas") == 3420
-    assert renglon(p, "IVA a pagar") == 1884562.82
+    assert renglon(p, "IVA Saldo técnico a favor de la ARCA") == 199850
+    assert renglon(p, "Percepción de IVA Sufrida") == -1200
+    assert renglon(p, "IVA Saldo del impuesto a favor de la ARCA") == 196149.25
     assert not p["vieja"] and p["fuente"] == "Xubio" and p["cantidad"] == {"ventas": 1, "compras": 1}
 
 
 def test_a_fin_de_mes_da_lo_mismo_que_la_liquidacion():
-    liq = crear(movimientos=[percepcion("2026-11-07", 3420, "arca"), percepcion("2026-11-07", 9999)])
+    liq = crear(movimientos=[percepcion("2026-11-07", 1200, "arca"), percepcion("2026-11-07", 9999)])
     p = proyeccion.calcular(liq, "2026-11-30")
     assert p["iva"] == calculo.calcular(liq)["iva"] and p["fuente"] == "ARCA"
     assert p["vieja"]  # Se bajó el 15.
@@ -56,9 +56,9 @@ def test_a_fin_de_mes_da_lo_mismo_que_la_liquidacion():
 
 def test_lo_que_sobra_queda_a_favor():
     p = proyeccion.calcular(crear(libre=2000000), "2026-11-10")
-    # A favor va en positivo y con ese nombre, no como un «a pagar» en cero o negativo.
-    assert (p["renglones"][-1]["nombre"], p["renglones"][-1]["clase"]) == ("IVA a favor", "favor") and renglon(p, "IVA a favor") == 108644.32
-    assert all(r["importe"] >= 0 for r in p["renglones"])
+    # Como en Xubio: lo que queda a favor del cliente va en negativo, y no hay nada para ARCA.
+    assert renglon(p, "IVA Saldo a Favor de Libre Disponibilidad del Período") == -1801350 and p["a_favor"] == 1801350
+    assert renglon(p, "IVA Saldo del impuesto a favor de la ARCA") == 0
 
 
 def test_ofrece_el_saldo_del_mes_anterior():
@@ -82,15 +82,15 @@ def test_va_aparte_de_la_liquidacion():
     for dia in ("2026-12-01", "2026-11-31", "x"):
         assert api.put(url, json={"hasta": dia}).status_code == 400
     p = api.put(url, json={"hasta": "2026-11-10", "saldo_libre": 0}).json()
-    assert (p["hasta"], p["saldo_libre"], p["saldo_tecnico"]) == ("2026-11-10", 0, 795.9) and renglon(p, "IVA a pagar") == 1891355.68
+    assert (p["hasta"], p["saldo_libre"], p["saldo_tecnico"]) == ("2026-11-10", 0, 150.25) and renglon(p, "IVA Saldo del impuesto a favor de la ARCA") == 198650
     h = openpyxl.load_workbook(io.BytesIO(api.get(f"{url}/excel").content)).active
-    assert ("IVA a pagar", 1891355.68) in [(f[0].value, f[3].value) for f in h.iter_rows(max_col=4)]
+    assert ("IVA Saldo del impuesto a favor de la ARCA", 198650) in [(f[0].value, f[3].value) for f in h.iter_rows(max_col=4)]
     # La vista previa es esa misma hoja.
     previa = {c["ref"]: c["v"] for f in p["hoja"]["filas"] for c in f if c.get("ref")}
     assert previa and all((v or None) == (h[ref].value or None) for ref, v in previa.items())
     # En el historial sale con el día de los datos; el mes liquidado no se tocó y sigue siendo uno solo.
     (x,) = [y for y in api.get("/api/proyecciones").json() if y["id"] == p["id"]]
-    assert (x["hasta"], x["a_pagar"], x["a_favor"]) == ("2026-11-10", 1891355.68, 0)
+    assert (x["hasta"], x["a_pagar"], x["a_favor"]) == ("2026-11-10", 198650, 0)
     assert almacen.liquidacion(liq["id"]) == liq and not any(y["id"].startswith("proy") for y in api.get("/api/liquidaciones").json())
     assert abrir(liq)["hasta"] == "2026-11-10"  # Abrir de nuevo no la pisa.
     assert api.delete(url).status_code == 204 and api.get(url).status_code == 404 and almacen.liquidacion(liq["id"]) == liq
@@ -100,16 +100,16 @@ def test_va_aparte_de_la_liquidacion():
 def test_arranca_del_saldo_de_xubio_salvo_que_se_elija_otro():
     crear("2026-10", tecnico=0, libre=0)  # Con el mes anterior liquidado acá, igual manda Xubio.
     p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
-    p["avisos"] = [{"archivo": "x", "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (9409.10)."}]
-    almacen.aplicar_saldos_iva(p, 795.9, 6792.86)
+    p["avisos"] = [{"archivo": "x", "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (5100.10)."}]
+    almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
     almacen.guardar_liquidacion(p)
     url = f"/api/proyecciones/{p['id']}"
     r = api.get(url).json()
-    assert (r["saldo_tecnico"], r["saldo_libre"]) == (795.9, 6792.86) and renglon(r, "Saldo técnico a favor del período anterior") == 795.9
-    assert r["avisos"] == ["no se reconoció el concepto «Otras Percepciones» (9409.10)."]
+    assert (r["saldo_tecnico"], r["saldo_libre"]) == (150.25, 2500.75) and renglon(r, "IVA Saldo a Favor del período anterior") == -150.25
+    assert r["avisos"] == ["no se reconoció el concepto «Otras Percepciones» (5100.10)."]
     api.put(url, json={"saldo_tecnico": 0, "saldo_libre": 0})
     p = almacen.liquidacion(p["id"])
-    almacen.aplicar_saldos_iva(p, 795.9, 6792.86)
+    almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
     assert p["iva"]["saldo_libre"] == 0
 
 
@@ -139,27 +139,27 @@ def test_el_monotributista_no_tiene():
     assert r.status_code == 400 and "monotributista" in r.json()["detail"]
 
 
-POSICION = """<?xml version="1.0"?><root><dataset><data><![CDATA[IVA Débito Fiscal,0.0000,-8,11,IVA_DEBITO_FISCAL;Percepción de IVA Sufrida,-4572.8600,-19,22,PERCEPCION_DE_IVA_SUFRIDA;IVA Saldo a Favor del periodo anterior,-795.9000,-100,13,IVA_SALDO_PERIODO_ANTERIOR;IVA Saldo a Favor de Libre Disponibilidad del Periodo Anterior,{libre},-103,23,IVA_SALDO_FAVOR_DISPONIBILIDAD_PERIODO;IVA Saldo a Favor de Libre Disponibilidad del Periodo,-6792.8600,-104,24,IVA_SALDO_FAVOR_DISPONIBILIDAD]]></data></dataset></root>"""
+POSICION = """<?xml version="1.0"?><root><dataset><data><![CDATA[IVA Débito Fiscal,0.0000,-8,11,IVA_DEBITO_FISCAL;Percepción de IVA Sufrida,-1310.4000,-19,22,PERCEPCION_DE_IVA_SUFRIDA;IVA Saldo a Favor del periodo anterior,-150.2500,-100,13,IVA_SALDO_PERIODO_ANTERIOR;IVA Saldo a Favor de Libre Disponibilidad del Periodo Anterior,{libre},-103,23,IVA_SALDO_FAVOR_DISPONIBILIDAD_PERIODO;IVA Saldo a Favor de Libre Disponibilidad del Periodo,-2500.7500,-104,24,IVA_SALDO_FAVOR_DISPONIBILIDAD]]></data></dataset></root>"""
 
 
 def test_los_saldos_que_dice_xubio():
     from app.bots.comun import FalloBot
     from app.bots.xubio import leer_posicion
-    assert leer_posicion(POSICION.replace("{libre}", "-2220.0000")) == (795.9, 2220)
-    assert leer_posicion(POSICION.replace("{libre}", "0")) == (795.9, 0)
+    assert leer_posicion(POSICION.replace("{libre}", "-980.0000")) == (150.25, 980)
+    assert leer_posicion(POSICION.replace("{libre}", "0")) == (150.25, 0)
     with pytest.raises(FalloBot):
         leer_posicion("<root><error/></root>")
 
 
 def test_los_saldos_de_xubio_no_pisan_otros_mejores():
     liq = crear("2026-11", tecnico=0, libre=0)
-    almacen.aplicar_saldos_iva(liq, 795.9, 2220)
-    assert (liq["iva"]["saldo_tecnico"], liq["iva"]["saldo_libre"]) == (795.9, 2220)
+    almacen.aplicar_saldos_iva(liq, 150.25, 980)
+    assert (liq["iva"]["saldo_tecnico"], liq["iva"]["saldo_libre"]) == (150.25, 980)
     # Si Xubio cambió, se actualiza; si la persona escribió otro, queda el suyo.
-    almacen.aplicar_saldos_iva(liq, 795.9, 3000)
+    almacen.aplicar_saldos_iva(liq, 150.25, 3000)
     assert liq["iva"]["saldo_libre"] == 3000
     liq["iva"]["saldo_libre"] = 10
-    almacen.aplicar_saldos_iva(liq, 795.9, 4000)
+    almacen.aplicar_saldos_iva(liq, 150.25, 4000)
     assert liq["iva"]["saldo_libre"] == 10 and [s["saldo_libre"] for s in proyeccion.calcular(liq)["saldos"]] == [4000]
     # Con el mes anterior liquidado acá, manda ese.
     crear("2026-12", tecnico=0, libre=0)
@@ -198,3 +198,25 @@ def test_no_se_puede_elegir_un_dia_que_todavia_no_llego(monkeypatch):
     doc["hasta"] = "2026-11-30"
     almacen.guardar_liquidacion(doc)
     assert api.get(url).json()["hasta"] == "2026-11-20"
+
+
+def test_la_proyeccion_no_baja_ventas_por_provincia(monkeypatch):
+    from contextlib import nullcontext
+
+    from app import descargas
+    from app.bots import xubio
+
+    pasos = []
+    monkeypatch.setattr(descargas, "_cuenta", lambda *_: ("u", "c"))
+    monkeypatch.setattr(descargas, "correr", lambda pedido, tarea: tarea())
+    monkeypatch.setattr(xubio, "navegador", lambda pedido: nullcontext())
+    monkeypatch.setattr(xubio, "_entrar", lambda *_: None)
+    monkeypatch.setattr(xubio, "_elegir_empresa", lambda *_: None)
+    monkeypatch.setattr(xubio.Pedido, "intentar", lambda self, que, *_: pasos.append(que))
+    liq = crear()
+    cliente = {"id": liq["cliente_id"], "nombre": "PRUEBA SRL", "cuit": "30712345671"}
+    descargas._un_sitio("xubio", {**liq, "id": "proy_x_2026-11"}, cliente)
+    assert pasos == ["Libro IVA Ventas", "Libro IVA Compras", "Retenciones y Percepciones", "Posición IVA"]
+    pasos.clear()
+    descargas._un_sitio("xubio", {**liq, "id": "x_2026-11"}, cliente)
+    assert "Ventas por Provincia" in pasos and len(pasos) == 5

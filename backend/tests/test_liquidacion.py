@@ -346,6 +346,8 @@ def test_clientes_desde_el_excel_modelo(aislado):
     assert api.get("/api/clientes").json()["clientes"] == [] and not aislado  # Mirar no guarda nada.
     traer(archivo=archivo, guardar=True)
     assert "secreta" in aislado.values()
+    # Una hoja sin paneles fijos que conserva la selección de un panel hace que Excel no abra el archivo.
+    assert all(hoja.freeze_panes or not any(s.pane for s in hoja.sheet_view.selection) for hoja in wb)
     # El modelo que se baja después trae lo cargado: subirlo igual no cambia nada.
     assert [c["estado"] for c in traer(archivo=("m.xlsx", api.get("/api/clientes/modelo").content))["clientes"]] == ["igual"]
 
@@ -1184,6 +1186,11 @@ def test_muchos_clientes_con_claves_y_otras_provincias(aislado):
     escrito = {c.value for hoja in openpyxl.load_workbook(io.BytesIO(vuelta)) if hoja.title != "Ejemplo" for fila in hoja for c in fila}
     assert "20-12345678-6" in escrito and not escrito & {f"ARBA-{i}" for i in range(60)}
     assert {c["estado"] for c in traer(archivo=("m.xlsx", vuelta))["clientes"]} == {"igual"}
+
+
+def test_avisa_si_la_alicuota_parece_mal_escrita():
+    (c,) = traer(texto="UNO SRL, CUIT 30-71234567-1, CABA 1 al 0,03")["clientes"]
+    assert c["avisos"] == ["CABA: la alícuota quedaría en 0,03 %. Si es el 3 %, poné 3."]
 
 
 def test_un_excel_sin_sirtac_no_lo_borra():
