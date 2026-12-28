@@ -6,13 +6,15 @@ import threading
 from datetime import datetime
 
 from . import almacen, credenciales
-from .bots import agip, arba, arca, xubio
+from .bots import agip, arba, arca, arca_iva, xubio
 from .bots.comun import Cancelado, Pedido, correr, explicar
 from .lectores import CLASES, ArchivoInvalido, Lectura, NoHaceFalta, leer, verificar
 
 SITIOS = {"xubio": ("Xubio", xubio), "agip": ("AGIP", agip), "arba": ("ARBA", arba), "arca": ("ARCA", arca)}
 SOLO_SALDOS = "sifere"  # La misma cuenta de ARCA, pero solo los saldos a favor del mes anterior.
 SITIOS[SOLO_SALDOS] = ("SIFERE", arca)
+IVA_ARCA = "arca_iva"  # También con la cuenta de ARCA: el saldo de IVA del mes anterior, para la proyección.
+SITIOS[IVA_ARCA] = ("ARCA, saldo de IVA", arca_iva)
 
 _candado = threading.Lock()
 _cancelar = threading.Event()
@@ -49,7 +51,7 @@ def _marcar(sitio: str, situacion: str, detalle: str = "", problemas: list[str] 
 
 
 def _cuenta_de(sitio: str) -> str:
-    return "arca" if sitio == SOLO_SALDOS else sitio
+    return "arca" if sitio in (SOLO_SALDOS, IVA_ARCA) else sitio
 
 
 def _cuenta(sitio: str, cliente_id: str) -> tuple[str, str] | None:
@@ -151,7 +153,7 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
             grupos.append((archivo, datos, lectura))
     leidas = {c for g in grupos for c in g[2].clases}
     vacias = pedido.sin_datos - leidas
-    if not leidas and not vacias and not pedido.ddjj and not pedido.padron and not pedido.saldos_iva:
+    if not leidas and not vacias and not pedido.ddjj and not pedido.padron and not pedido.saldos_iva and not pedido.iva_arca:
         return []
     with almacen.candado:
         # Se vuelve a leer: la persona pudo cargar saldos mientras el bot trabajaba.
@@ -169,6 +171,8 @@ def _cargar(liq: dict, pedido: Pedido) -> list[str]:
         saldos, dudas = almacen.aplicar_ddjj(actual, pedido.ddjj) if pedido.ddjj else ([], [])
         if pedido.saldos_iva:
             saldos = saldos + almacen.aplicar_saldos_iva(actual, *pedido.saldos_iva)
+        if pedido.iva_arca:
+            saldos = saldos + almacen.aplicar_iva_arca(actual, pedido.iva_arca)
         nuevas, otras = almacen.aplicar_padron(actual, pedido.padron) if pedido.padron else ([], [])
         pedido.problemas += dudas + otras
         almacen.guardar_liquidacion(actual)

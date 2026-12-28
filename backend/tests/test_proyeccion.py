@@ -141,17 +141,14 @@ def test_no_crea_el_mes_y_vacia_no_aparece():
     assert p["faltan"] and p["id"] not in [y["id"] for y in api.get("/api/proyecciones").json()]
 
 
-def test_el_bot_va_solo_a_xubio_y_sifere(monkeypatch):
+def test_el_bot_va_solo_a_xubio_y_al_iva_de_arca(monkeypatch):
     p = abrir(crear())
     pedidos = []
     monkeypatch.setattr(proyeccion.descargas, "iniciar", lambda id_, sitios: pedidos.append((id_, sitios)))
-    assert p["sin_sifere"] and api.post(f"/api/proyecciones/{p['id']}/traer").status_code == 200
+    assert p["sin_arca"] and api.post(f"/api/proyecciones/{p['id']}/traer").status_code == 200
     api.put(f"/api/clientes/{p['cliente_id']}/claves/arca", json={"usuario": "20", "clave": "x"})
     api.post(f"/api/proyecciones/{p['id']}/traer")
-    assert pedidos == [(p["id"], ["xubio"]), (p["id"], ["xubio", "sifere"])]
-    doc = almacen.liquidacion(p["id"])
-    almacen.aplicar_ddjj(doc, {901: {"202610": 700.0}})
-    assert proyeccion.ver(doc)["sifere"] == [{"nombre": "901 CABA", "importe": 700}]
+    assert pedidos == [(p["id"], ["xubio"]), (p["id"], ["xubio", "arca_iva"])]
 
 
 def test_el_monotributista_no_tiene():
@@ -241,3 +238,76 @@ def test_la_proyeccion_no_baja_ventas_por_provincia(monkeypatch):
     pasos.clear()
     descargas._un_sitio("xubio", {**liq, "id": "x_2026-11"}, cliente)
     assert "Ventas por Provincia" in pasos and len(pasos) == 5
+
+
+# --- El saldo de la declaración presentada en ARCA ---
+
+DECLARACION = [["Total del débito fiscal del período", "$ 1.000,00"], ["Total del crédito fiscal del período", "$ 400,00"],
+               ["Saldo técnico a favor del contribuyente del período anterior", "$ 0,00"], ["Saldo técnico a favor de ARCA", "$ 600,00"],
+               ["Saldo técnico a favor de ARCA", "$ 600,00"], ["Saldo a favor de libre disponibilidad del período anterior neto de usos", "$ 5.000,00"],
+               ["Total de retenciones, percepciones y pagos a cuenta neto de restituciones", "$ 700,00"],
+               ["Saldo de libre disponibilidad a favor del contribuyente del período", "$ 5.100,00"]]
+
+
+def compensacion(numero, importe, impuesto="30 - IVA", dia="18/12/2026", estado="REGISTRADO", sub="19 - DECLARACIÓN JURADA"):
+    return ["CONTRIBUYENTE", numero, "1151", dia, "0", impuesto, "19 - DECLARACIÓN JURADA", "19 - DECLARACIÓN JURADA", "0", "20261000", "0",
+            "30-71234567-1", "30 - IVA", "19 - DECLARACIÓN JURADA", sub, "0", "20260800", importe, estado, ""]
+
+
+def test_lee_los_saldos_de_la_declaracion():
+    from app.bots.arca_iva import leer_declaracion
+    from app.bots.comun import FalloBot
+    assert leer_declaracion(DECLARACION) == {"tecnico": 0, "libre": 5100}
+    a_favor = [["Total del débito fiscal del período", "$ 100,00"], ["Total del crédito fiscal del período", "$ 400,00"],
+               ["Saldo técnico a favor del contribuyente del período anterior", "$ 50,00"], ["Saldo técnico a favor del contribuyente del período", "$ 350,00"]]
+    assert leer_declaracion(a_favor) == {"tecnico": 350, "libre": 0}
+    # Un saldo que tendría que estar y no se encuentra no se da por cero.
+    for incompleta in (DECLARACION[:-1], a_favor[:-1], []):
+        with pytest.raises(FalloBot):
+            leer_declaracion(incompleta)
+
+
+def test_la_compensacion_es_lo_declarado_menos_lo_que_queda():
+    from app.bots.arca_iva import comparar, leer_compensaciones
+    declaracion = {"periodo": "2026-11", "presentada": "2026-12-18", "tecnico": 0.0, "libre": 5100.0}
+    filas = [["Usuario", "Transacción"], compensacion("1", "$ 1.000,00"), compensacion("2", "$ 100,50", sub="51 - INTERESES RESARCITORIOS"),
+             compensacion("3", "$ 9,00", dia="11/05/2026"), compensacion("4", "$ 7,00", impuesto="10 - GANANCIAS SOCIEDADES"), compensacion("5", "$ 5,00", estado="ANULADO")]
+    movimientos = leer_compensaciones(filas)
+    r = comparar(declaracion, 3999.5, movimientos)
+    assert (r["disponible"], r["compensado"]) == (3999.5, 1100.5)
+    assert [(m["transaccion"], m["origen"], m["destino"], m["intereses"], m["importe"]) for m in r["detalle"]] == [("1", "2026-10", "2026-08", False, 1000), ("2", "2026-10", "2026-08", True, 100.5)]
+    assert comparar(declaracion, 3000, movimientos)["detalle"] == []  # No explica la diferencia: no se muestra.
+    assert comparar(declaracion, 5100, movimientos)["compensado"] == 0
+    assert comparar(declaracion, 6000, movimientos)["disponible"] is None  # Más de lo declarado: no se usa.
+
+
+def test_el_saldo_disponible_tiene_que_sumar_el_total():
+    from app.bots.arca_iva import saldo_disponible
+    pantalla = "ESTABLECIMIENTO\n00 al 99\nSALDO A FAVOR\n$\n1.300,50\nUSD\n0,00\nDEUDAS\n$\n9,00"
+    ganancias, iva = (f" {n} \nSaldo a Favor de Libre Disponibilidad del Periodo\nTotal: $ {i}\nSelección: $ 0,00" for n, i in (("GANANCIAS SOCIEDADES", "300,50"), ("IVA", "1.000,00")))
+    assert saldo_disponible(pantalla, [ganancias, iva]) == 1000
+    # Con la lista a medio cargar no se da por cero.
+    assert saldo_disponible(pantalla, [ganancias]) is None and saldo_disponible(pantalla, []) is None
+    assert saldo_disponible(pantalla.replace("1.300,50", "300,50"), [ganancias]) == 0
+
+
+def test_la_proyeccion_usa_el_saldo_de_arca_y_muestra_la_compensacion():
+    octubre = crear("2026-10", tecnico=0, libre=0)
+    octubre["archivos"].append({"clase": "arca", "nombre": "arca", "cantidad": 1, "cargado": "2026-11-02T10:00:00"})
+    almacen.guardar_liquidacion(octubre)
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    url = f"/api/proyecciones/{p['id']}"
+    datos = {"periodo": "2026-10", "presentada": "2026-11-18", "tecnico": 0.0, "libre": 5100.0, "disponible": 3999.5, "compensado": 1100.5, "detalle": []}
+    almacen.aplicar_iva_arca(p, datos)
+    almacen.guardar_liquidacion(p)
+    r = api.get(url).json()
+    assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (0, 3999.5, "arca") and r["arca"]["compensado"] == 1100.5
+    assert renglon(r, "IVA Saldo a Favor de Libre Disponibilidad del Período Anterior") == -3999.5
+    hoja = {f[0].value: f[3].value for f in openpyxl.load_workbook(io.BytesIO(api.get(f"{url}/excel").content)).active.iter_rows(max_col=4)}
+    assert (hoja["Saldo a favor en la declaración de 10/2026"], hoja["Compensado en Cuentas Tributarias"], hoja["Saldo a favor disponible"]) == (5100, -1100.5, 3999.5)
+    # Sin poder mirar Cuentas Tributarias va lo declarado; lo escrito a mano le gana; el de otro mes no se usa.
+    almacen.aplicar_iva_arca(p, {**datos, "disponible": None, "compensado": 0.0})
+    assert proyeccion.calcular(p)["iva"]["libre_anterior"] == 5100
+    assert api.put(url, json={"saldo_libre": 10}).json()["saldo_de"] == "mano"
+    almacen.aplicar_iva_arca(p, {**datos, "periodo": "2026-09"})
+    assert proyeccion.calcular(p)["saldo_de"] == "liquidacion"

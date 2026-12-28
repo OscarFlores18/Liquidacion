@@ -80,28 +80,22 @@ def cambiar(id_: str, datos: dict) -> dict:
 
 
 def traer(id_: str) -> None:
-    """Solo Xubio y, si se puede entrar, los saldos anteriores de SIFERE. Nada de ARCA, AGIP ni ARBA."""
+    """Xubio y, con la clave de ARCA, el saldo de IVA de la declaración presentada. Nada de SIFERE, AGIP ni ARBA."""
     p = proyeccion(id_)
-    descargas.iniciar(id_, ["xubio"] + (["sifere"] if p["jurisdicciones"] and _entra_a_sifere(p) else []))
+    descargas.iniciar(id_, ["xubio"] + ([descargas.IVA_ARCA] if _entra_a_arca(p) else []))
 
 
-def _entra_a_sifere(p: dict) -> bool:
-    return bool(credenciales.leer("arca", p["cliente_id"]))  # a SIFERE se entra con la clave de ARCA
+def _entra_a_arca(p: dict) -> bool:
+    return bool(credenciales.leer("arca", p["cliente_id"]))
 
 
 def ver(p: dict) -> dict:
     """Lo que muestra la pantalla."""
     r = calcular(p)
     return {**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "saldo_tecnico": r["iva"]["tecnico_anterior"], "saldo_libre": r["iva"]["libre_anterior"],
-            "sifere": _de_sifere(p), "sin_sifere": bool(p["jurisdicciones"]) and not _entra_a_sifere(p), **r,
+            "sin_arca": not _entra_a_arca(p), **r,
             "avisos": [a["texto"].removeprefix("Xubio: ") for a in p["avisos"]],
             "hoja": borrador.pintar([_hoja(p, r)])[0]}
-
-
-def _de_sifere(p: dict) -> list[dict]:
-    """El saldo a favor de IIBB con que cerró el mes anterior cada jurisdicción."""
-    anterior = (p.get("sifere") or {}).get("anterior", {})
-    return [{"nombre": calculo.nombre_jurisdiccion(int(c)), "importe": v} for c, v in sorted(anterior.items()) if v > 0]
 
 
 def lista() -> list[dict]:
@@ -163,9 +157,17 @@ def _movimientos(liq: dict, hasta: str) -> tuple[list[dict], str]:
 
 def _saldos(liq: dict) -> list[dict]:
     """Los saldos a favor del mes anterior que se conocen: el de la liquidación hecha acá y el de Xubio."""
-    propio, xubio = _previo(liq), liq.get("iva_xubio")
-    return ([{"origen": "liquidacion", **propio}] if propio else []) + (
+    propio, xubio, arca = _previo(liq), liq.get("iva_xubio"), _de_arca(liq)
+    return ([{"origen": "arca", "periodo": arca["periodo"], "completo": True, **{k: arca[k] for k in SALDOS}}] if arca else []) + ([{"origen": "liquidacion", **propio}] if propio else []) + (
         [{"origen": "xubio", "periodo": mes_anterior(liq["periodo"]), "completo": True, **{k: xubio[k] for k in ("saldo_tecnico", "saldo_libre")}}] if xubio else [])
+
+
+def _de_arca(liq: dict) -> dict | None:
+    """El saldo de la declaración presentada, ya sin lo que se compensó en Cuentas Tributarias."""
+    a = liq.get("iva_arca")
+    if not a or a["periodo"] != mes_anterior(liq["periodo"]):
+        return None
+    return {**a, "saldo_tecnico": a["tecnico"], "saldo_libre": a["libre"] if a["disponible"] is None else a["disponible"]}
 
 
 def _previo(liq: dict) -> dict | None:
@@ -177,9 +179,12 @@ def _previo(liq: dict) -> dict | None:
 def _vigentes(p: dict) -> tuple[dict, str]:
     """(saldos del mes anterior que van en la cuenta, de dónde salen).
 
-    Primero los que puso la persona; después el cierre del mes liquidado acá, si está completo; si no, los de Xubio."""
+    Primero los que puso la persona; después lo presentado en ARCA, sin lo compensado; después el cierre del mes liquidado acá, si está completo; si no, los de Xubio."""
     if p.get("saldos_a_mano"):
         return {k: p["iva"][k] for k in SALDOS}, "mano"
+    arca = _de_arca(p)
+    if arca:
+        return {k: arca[k] for k in SALDOS}, "arca"
     previo = _previo(p)
     if previo and previo["completo"]:
         return {k: previo[k] for k in SALDOS}, "liquidacion"
@@ -228,7 +233,7 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
         "hasta": hasta, "desde": f"{liq['periodo']}-01", "fin": fin_de_mes(liq["periodo"]), "tope": _tope(liq["periodo"]), "iva": iva, "a_favor": a_favor,
         "renglones": [{"nombre": n, "importe": i + 0} for n, i in renglones],
         "cantidad": {k: len(v) for k, v in libros.items()}, "fuente": fuente, "faltan": faltan,
-        "cargado": al, "vieja": bool(al and al[:10] < hasta), "saldos": _saldos(liq), "saldo_de": saldo_de,
+        "cargado": al, "vieja": bool(al and al[:10] < hasta), "saldos": _saldos(liq), "saldo_de": saldo_de, "arca": _de_arca(liq),
     }
 
 
@@ -250,6 +255,19 @@ def _hoja(liq: dict, p: dict) -> borrador.Hoja:
         h.poner(f"A{f}", r["nombre"], "yfila", hasta=f"C{f}")
         h.poner(f"D{f}", float(r["importe"]), "yfila", "dos")
         h.altos[f] = 21
+    a = p["arca"]
+    if a and a["compensado"] and p["saldo_de"] == "arca":
+        # Por qué el saldo anterior es menor que el de la declaración.
+        mes = _mes(a["periodo"])
+        h.poner(f"A{f + 2}", "Compensación de IVA de meses anteriores", "ycab", hasta=f"C{f + 2}")
+        h.poner(f"D{f + 2}", "Importe", "ycabd")
+        h.altos[f + 2] = 20
+        for g, (rotulo, importe) in enumerate(((f"Saldo a favor en la declaración de {mes}", a["libre"]), ("Compensado en Cuentas Tributarias", -a["compensado"]),
+                                               ("Saldo a favor disponible", a["disponible"])), start=f + 3):
+            h.poner(f"A{g}", rotulo, "yfila", hasta=f"C{g}")
+            h.poner(f"D{g}", float(importe), "yfila", "dos")
+            h.altos[g] = 21
+        f = g
     h.poner(f"A{f + 2}", "Es una estimación con lo registrado hasta esa fecha. Puede cambiar al cerrar el mes.", "ynota", hasta=f"D{f + 2}")
     if p["faltan"]:
         h.poner(f"A{f + 3}", f"Todavía falta: {', '.join(p['faltan'])}.", "yfalta", hasta=f"D{f + 3}")

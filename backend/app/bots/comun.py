@@ -64,6 +64,8 @@ class Pedido:
     por_provincia: bool = True  # Ventas por Provincia: reparte IIBB, la proyección de IVA no lo usa.
     # Saldos de IVA a favor del mes anterior, según Xubio: (técnico, libre disponibilidad).
     saldos_iva: tuple[float, float] | None = None
+    # La declaración de IVA del mes anterior presentada en ARCA y lo que queda de su saldo (arca_iva.py).
+    iva_arca: dict | None = None
     # Lo que dice el Padrón Web: {921: (alta, cese)}, con fechas ISO.
     padron: dict[int, tuple[str | None, str | None]] = field(default_factory=dict)
     ultimo_paso: str = ""

@@ -212,10 +212,11 @@ export interface Proyeccion {
   periodo: string;
   saldo_tecnico: number;
   saldo_libre: number;
-  /** Saldos a favor de IIBB del mes anterior, según SIFERE. */
-  sifere: { nombre: string; importe: number }[];
-  /** Falta la clave de ARCA, con la que se entra a SIFERE. */
-  sin_sifere: boolean;
+  /** Falta la clave de ARCA, de donde sale el saldo de IVA de la declaración presentada. */
+  sin_arca: boolean;
+  /** La declaración de IVA del mes anterior y lo que se compensó de su saldo. «disponible» es null si no se pudo mirar. */
+  arca: { periodo: string; presentada: string; tecnico: number; libre: number; disponible: number | null; compensado: number;
+    detalle: { transaccion: string; fecha: string; origen: string; impuesto: string; destino: string; intereses: boolean; importe: number }[] } | null;
   iva: { debito: number; credito: number; a_pagar: number; tecnico_anterior: number; libre_anterior: number; retenciones: number; percepciones: number; compensaciones: number };
   a_favor: number;
   /** Lo que Xubio trajo y no se pudo descontar. */
@@ -236,9 +237,9 @@ export interface Proyeccion {
   /** Lo de Xubio se bajó antes del día elegido. */
   vieja: boolean;
   /** De dónde salen los saldos del mes anterior que se están usando. */
-  saldo_de: 'mano' | 'liquidacion' | 'xubio' | '';
+  saldo_de: 'mano' | 'arca' | 'liquidacion' | 'xubio' | '';
   /** Los saldos a favor del mes anterior que se conocen. */
-  saldos: { origen: 'liquidacion' | 'xubio'; periodo: string; saldo_tecnico: number; saldo_libre: number; completo: boolean }[];
+  saldos: { origen: 'arca' | 'liquidacion' | 'xubio'; periodo: string; saldo_tecnico: number; saldo_libre: number; completo: boolean }[];
 }
 
 export interface Liquidacion extends Manual {

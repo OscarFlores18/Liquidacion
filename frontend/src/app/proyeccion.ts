@@ -23,7 +23,7 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
           </div>
           <div class="mf-filtros ml-auto">
             @if (d.cargado) {
-              <button type="button" class="mf-btn mf-btn-suave" title="Trae de nuevo lo de Xubio y SIFERE" [disabled]="ocupada()" (click)="traer()">↻ Actualizar datos</button>
+              <button type="button" class="mf-btn mf-btn-suave" title="Trae de nuevo lo de Xubio y ARCA" [disabled]="ocupada()" (click)="traer()">↻ Actualizar datos</button>
               <button type="button" class="mf-btn" [disabled]="ocupada()" (click)="bajar(d)">Descargar Excel</button>
             }
           </div>
@@ -41,8 +41,8 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
             <section class="mf-panel py-vacia">
               <span class="py-vacia-icono" aria-hidden="true">%</span>
               <h3>Todavía no hay datos de {{ d.periodo | periodo }}</h3>
-              <p>El bot entra a Xubio, trae las ventas, las compras, las percepciones y el saldo de IVA del mes anterior{{ d.sin_sifere ? '' : ', y de SIFERE los saldos a favor de IIBB' }}. Tarda unos dos minutos.</p>
-              <button type="button" class="mf-btn" [disabled]="ocupada()" (click)="traer()">{{ d.sin_sifere ? 'Traer de Xubio' : 'Traer de Xubio y SIFERE' }}</button>
+              <p>El bot entra a Xubio, trae las ventas, las compras y las percepciones{{ d.sin_arca ? '' : ', y de ARCA el saldo de IVA de la declaración presentada' }}. Tarda unos minutos.</p>
+              <button type="button" class="mf-btn" [disabled]="ocupada()" (click)="traer()">{{ d.sin_arca ? 'Traer de Xubio' : 'Traer de Xubio y ARCA' }}</button>
             </section>
           }
         } @else {
@@ -88,26 +88,38 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                   <app-importe etiqueta="Saldo técnico a favor del mes anterior" [valor]="d.saldo_tecnico" (cambio)="cambiar({ saldo_tecnico: $event })" /></div>
                 <div class="py-saldo"><span>2.º párrafo <small>Libre disponibilidad</small></span>
                   <app-importe etiqueta="Libre disponibilidad del mes anterior" [valor]="d.saldo_libre" (cambio)="cambiar({ saldo_libre: $event })" /></div>
-                @if (d.saldo_de === 'liquidacion') { <p class="mf-ayuda">Es el cierre del mes anterior que liquidaste acá.</p> }
+                @if (d.saldo_de === 'arca') { <p class="mf-ayuda">Sale de la declaración presentada en ARCA{{ d.arca?.compensado ? ', sin lo que ya se compensó' : '' }}.</p> }
+                @else if (d.saldo_de === 'liquidacion') { <p class="mf-ayuda">Es el cierre del mes anterior que liquidaste acá.</p> }
                 @else if (d.saldo_de === 'xubio') { <p class="mf-ayuda">Lo dice Xubio, y puede ser un saldo viejo: el mes anterior no está liquidado acá, o le faltan archivos. Revisalo.</p> }
                 @for (a of avisosSaldo(); track a.origen) {
                   <div class="py-propuesta">
-                    <strong>{{ a.origen === 'xubio' ? 'Xubio' : 'La liquidación hecha acá' }} dice, de {{ a.periodo | periodo }}:</strong>
+                    <strong>{{ ORIGEN[a.origen] }} dice, de {{ a.periodo | periodo }}:</strong>
                     <span>1.º párrafo <b>{{ a.saldo_tecnico | importe }}</b></span>
                     <span>2.º párrafo <b>{{ a.saldo_libre | importe }}</b></span>
                     @if (!a.completo) { <small>A ese mes le faltan archivos: puede no ser el definitivo.</small> }
-                    @if (a.distinto) { <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [disabled]="ocupada()" [attr.aria-label]="'Usar los saldos de ' + (a.origen === 'xubio' ? 'Xubio' : 'la liquidación')" (click)="cambiar({ saldo_tecnico: a.saldo_tecnico, saldo_libre: a.saldo_libre })">Usar esos saldos</button> }
+                    @if (a.distinto) { <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [disabled]="ocupada()" [attr.aria-label]="'Usar los saldos de ' + ORIGEN[a.origen]" (click)="cambiar({ saldo_tecnico: a.saldo_tecnico, saldo_libre: a.saldo_libre })">Usar esos saldos</button> }
                   </div>
                 }
               </section>
 
-              @if (d.sifere.length) {
-                <section class="mf-panel" aria-labelledby="t-sifere">
-                  <h3 id="t-sifere" class="py-titulo">IIBB a favor del mes anterior</h3>
-                  @for (s of d.sifere; track s.nombre) { <div class="py-saldo"><span>{{ s.nombre }}</span><b>{{ s.importe | importe }}</b></div> }
-                  <p class="mf-ayuda">Según SIFERE. Es informativo: no descuenta IVA.</p>
-                </section>
-              } @else if (d.sin_sifere) { <p class="mf-ayuda px-1">Para ver también el saldo de IIBB de SIFERE falta la clave de ARCA del cliente: se carga en Clientes.</p> }
+              @if (d.arca; as a) {
+                @if (a.compensado) {
+                  <section class="mf-panel" aria-labelledby="t-comp">
+                    <h3 id="t-comp" class="py-titulo">Compensación de IVA de meses anteriores</h3>
+                    <div class="py-saldo"><span>Declaración de {{ a.periodo | periodo }}</span><b>{{ a.libre | importe }}</b></div>
+                    <div class="py-saldo"><span>Ya se compensó</span><b class="py-resta">−{{ a.compensado | importe }}</b></div>
+                    <div class="py-saldo"><span>Queda a favor</span><b>{{ a.disponible ?? 0 | importe }}</b></div>
+                    @if (a.detalle.length) {
+                      <details class="py-detalle"><summary>En qué se usó ({{ a.detalle.length }})</summary>
+                        @for (m of a.detalle; track m.transaccion) {
+                          <div class="py-saldo"><span>{{ m.intereses ? 'Intereses de ' : '' }}{{ m.impuesto }} {{ m.destino.length > 4 ? m.destino.slice(5) + '/' + m.destino.slice(0, 4) : m.destino }}
+                            <small>Con saldo de {{ m.origen.slice(5) }}/{{ m.origen.slice(0, 4) }}, el {{ m.fecha.split('-').reverse().join('/') }}</small></span><b>{{ m.importe | importe }}</b></div>
+                        }
+                      </details>
+                    } @else { <p class="mf-ayuda">ARCA no mostró en qué se usó, o el detalle no coincide con el total.</p> }
+                  </section>
+                } @else if (a.disponible === null && a.libre) { <p class="mf-ayuda px-1">No se pudo mirar en Cuentas Tributarias si ese saldo ya se compensó.</p> }
+              } @else if (d.sin_arca) { <p class="mf-ayuda px-1">Para tomar el saldo de la declaración presentada falta la clave de ARCA del cliente: se carga en Clientes.</p> }
             </div>
 
             <section class="mf-panel py-previa" aria-labelledby="t-previa">
@@ -123,6 +135,7 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
 export class PantallaProyeccion {
   readonly id = input.required<string>();
 
+  protected readonly ORIGEN = { arca: 'ARCA', liquidacion: 'La liquidación hecha acá', xubio: 'Xubio' };
   private readonly api = inject(Api);
   private readonly avisos = inject(Avisos);
   protected readonly datos = signal<Proyeccion | null>(null);

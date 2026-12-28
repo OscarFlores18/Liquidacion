@@ -335,6 +335,14 @@ def aplicar_saldos_iva(liq: dict, tecnico: float, libre: float) -> list[str]:
     return [f"saldos de IVA del mes anterior: técnico {calculo.pesos(calculo.dec(tecnico))} y libre disponibilidad {calculo.pesos(calculo.dec(libre))}"]
 
 
+def aplicar_iva_arca(liq: dict, datos: dict) -> list[str]:
+    """Guarda el saldo de IVA de la declaración presentada y lo que se compensó. Lo usa la proyección."""
+    liq["iva_arca"] = {**datos, "consultado": datetime.now().isoformat(timespec="seconds")}
+    queda = datos["libre"] if datos["disponible"] is None else datos["disponible"]
+    return [f"saldo de IVA de la declaración presentada: técnico {calculo.pesos(calculo.dec(datos['tecnico']))} y libre disponibilidad {calculo.pesos(calculo.dec(queda))}"
+            + (f" (se compensaron {calculo.pesos(calculo.dec(datos['compensado']))})" if datos["compensado"] else "")]
+
+
 def faltan_del_padron(jurisdicciones: list[dict], padron: dict[int, tuple[str | None, str | None]], periodo: str) -> tuple[list[dict], list[dict]]:
     """(nuevas, otras) que figuran en el Padrón Web y no están cargadas. `padron`: {921: (alta, cese)}.
 
