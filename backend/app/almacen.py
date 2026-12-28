@@ -116,7 +116,7 @@ def borrar_liquidacion(id_: str) -> None:
 
 
 def saldos_del_mes_anterior(cliente_id: str, periodo: str) -> dict | None:
-    """Con qué saldos a favor cerró el mes anterior, si se liquidó acá."""
+    """Con qué saldos a favor cerró el mes anterior, si se liquidó acá, y si ese mes está completo."""
     try:
         previa = liquidacion(f"{cliente_id}_{mes_anterior(periodo)}")
     except NoExiste:
@@ -125,6 +125,7 @@ def saldos_del_mes_anterior(cliente_id: str, periodo: str) -> dict | None:
     return {
         "iibb": {str(f["codigo"]): float(f["a_favor"]) for f in r["iibb"]["filas"]},
         "saldo_tecnico": float(r["iva"]["saldo_tecnico"]), "saldo_libre": float(r["iva"]["saldo_libre"]),
+        "completo": not {"ventas", "compras", "arca"} & set(r["faltan"]),
     }
 
 
@@ -320,10 +321,12 @@ def aplicar_saldos_iva(liq: dict, tecnico: float, libre: float) -> list[str]:
     nuevos = {"saldo_tecnico": tecnico, "saldo_libre": libre}
     liq["iva_xubio"] = {**nuevos, "consultado": datetime.now().isoformat(timespec="seconds")}
     if liq["id"].startswith("proy_"):
-        # La proyección arranca del saldo que dice Xubio, salvo que la persona haya puesto o elegido otro.
         if liq.get("saldos_a_mano"):
             return ["saldos de IVA del mes anterior (quedaron los que elegiste)"]
+        # Xubio puede arrastrar un saldo viejo: si el mes anterior está liquidado acá, los de Xubio son para comparar.
         iva.update(nuevos)
+        if (saldos_del_mes_anterior(liq["cliente_id"], liq["periodo"]) or {}).get("completo"):
+            return ["saldos de IVA del mes anterior (quedaron los de tu liquidación)"]
         return [f"saldos de IVA del mes anterior: técnico {calculo.pesos(calculo.dec(tecnico))} y libre disponibilidad {calculo.pesos(calculo.dec(libre))}"]
     a_mano = any(abs(float(iva.get(k) or 0) - antes[k]) > 0.005 for k in nuevos)
     if a_mano or saldos_del_mes_anterior(liq["cliente_id"], liq["periodo"]):

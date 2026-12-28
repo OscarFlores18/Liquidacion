@@ -88,6 +88,8 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                   <app-importe etiqueta="Saldo técnico a favor del mes anterior" [valor]="d.saldo_tecnico" (cambio)="cambiar({ saldo_tecnico: $event })" /></div>
                 <div class="py-saldo"><span>2.º párrafo <small>Libre disponibilidad</small></span>
                   <app-importe etiqueta="Libre disponibilidad del mes anterior" [valor]="d.saldo_libre" (cambio)="cambiar({ saldo_libre: $event })" /></div>
+                @if (d.saldo_de === 'liquidacion') { <p class="mf-ayuda">Es el cierre del mes anterior que liquidaste acá.</p> }
+                @else if (d.saldo_de === 'xubio') { <p class="mf-ayuda">Lo dice Xubio, y puede ser un saldo viejo: el mes anterior no está liquidado acá, o le faltan archivos. Revisalo.</p> }
                 @for (a of avisosSaldo(); track a.origen) {
                   <div class="py-propuesta">
                     <strong>{{ a.origen === 'xubio' ? 'Xubio' : 'La liquidación hecha acá' }} dice, de {{ a.periodo | periodo }}:</strong>

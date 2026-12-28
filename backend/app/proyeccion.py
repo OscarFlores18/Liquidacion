@@ -18,6 +18,7 @@ from . import almacen, borrador, calculo, credenciales, descargas
 from .periodos import mes_anterior
 
 IVA_ARCA = ("arca", "arca_sire")
+SALDOS = ("saldo_tecnico", "saldo_libre")
 DE_XUBIO = ("ventas", "compras", "xubio_retper")
 _NO_LIQUIDA = "El cliente es monotributista: no liquida IVA."
 
@@ -45,9 +46,14 @@ def abrir(cliente_id: str, periodo: str) -> dict:
             p["movimientos"] = [m for m in liq["movimientos"] if m["clase"] in DE_XUBIO]
             p["archivos"] = [{**a, "original": None} for a in liq["archivos"] if a["clase"] in DE_XUBIO]
             p["iva"] = liq["iva"]
+            propios = [liq["iva"][k] for k in SALDOS]
+            conocidos = [[float(s[k]) for k in SALDOS] for s in _saldos(liq)]
+            if any(propios) and conocidos and propios not in conocidos:
+                p["saldos_a_mano"] = True  # Los escribió la persona en la liquidación.
             if liq.get("iva_xubio"):
                 p["iva_xubio"] = liq["iva_xubio"]
-                p["iva"].update({k: liq["iva_xubio"][k] for k in ("saldo_tecnico", "saldo_libre")})
+                if not p.get("saldos_a_mano"):
+                    p["iva"].update({k: liq["iva_xubio"][k] for k in SALDOS})
             nombres = {a["nombre"] for a in p["archivos"]}
             p["avisos"] = [a for a in liq["avisos"] if a["archivo"] in nombres]
         return almacen.guardar_liquidacion(p)
@@ -65,9 +71,10 @@ def cambiar(id_: str, datos: dict) -> dict:
         p = proyeccion(id_)
         if datos.get("hasta"):
             p["hasta"] = _fecha(p, datos["hasta"])
-        saldos = {k: datos[k] for k in ("saldo_tecnico", "saldo_libre") if datos.get(k) is not None}
+        saldos = {k: datos[k] for k in SALDOS if datos.get(k) is not None}
         if saldos:
-            p["iva"].update(saldos)
+            # El que no se cambió queda como se veía en la pantalla.
+            p["iva"].update({k: float(v) for k, v in _vigentes(p)[0].items()} | saldos)
             p["saldos_a_mano"] = True
         return almacen.guardar_liquidacion(p)
 
@@ -85,7 +92,7 @@ def _entra_a_sifere(p: dict) -> bool:
 def ver(p: dict) -> dict:
     """Lo que muestra la pantalla."""
     r = calcular(p)
-    return {**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, **{k: p["iva"][k] for k in ("saldo_tecnico", "saldo_libre")},
+    return {**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "saldo_tecnico": r["iva"]["tecnico_anterior"], "saldo_libre": r["iva"]["libre_anterior"],
             "sifere": _de_sifere(p), "sin_sifere": bool(p["jurisdicciones"]) and not _entra_a_sifere(p), **r,
             "avisos": [a["texto"].removeprefix("Xubio: ") for a in p["avisos"]],
             "hoja": borrador.pintar([_hoja(p, r)])[0]}
@@ -163,19 +170,29 @@ def _saldos(liq: dict) -> list[dict]:
 
 def _previo(liq: dict) -> dict | None:
     """Con qué saldos cerró el mes anterior, si se liquidó acá, y si ese mes está completo."""
-    periodo = mes_anterior(liq["periodo"])
-    try:
-        anterior = almacen.liquidacion(f"{liq['cliente_id']}_{periodo}")
-    except almacen.NoExiste:
-        return None
-    r = calculo.calcular(anterior)
-    return {"periodo": periodo, "saldo_tecnico": r["iva"]["saldo_tecnico"], "saldo_libre": r["iva"]["saldo_libre"],
-            "completo": not {"ventas", "compras", "arca"} & set(r["faltan"])}
+    previo = almacen.saldos_del_mes_anterior(liq["cliente_id"], liq["periodo"])
+    return previo and {"periodo": mes_anterior(liq["periodo"]), **{k: calculo.dec(previo[k]) for k in SALDOS}, "completo": previo["completo"]}
+
+
+def _vigentes(p: dict) -> tuple[dict, str]:
+    """(saldos del mes anterior que van en la cuenta, de dónde salen).
+
+    Primero los que puso la persona; después el cierre del mes liquidado acá, si está completo; si no, los de Xubio."""
+    if p.get("saldos_a_mano"):
+        return {k: p["iva"][k] for k in SALDOS}, "mano"
+    previo = _previo(p)
+    if previo and previo["completo"]:
+        return {k: previo[k] for k in SALDOS}, "liquidacion"
+    return {k: p["iva"][k] for k in SALDOS}, "xubio" if p.get("iva_xubio") else ""
 
 
 def calcular(liq: dict, hasta: str | None = None) -> dict:
     if calculo.es_monotributista(liq):
         raise ValueError(_NO_LIQUIDA)
+    saldo_de = ""
+    if liq["id"].startswith("proy_"):
+        saldos, saldo_de = _vigentes(liq)
+        liq = {**liq, "iva": {**liq["iva"], **saldos}}
     guardada = liq.get("hasta")
     hasta = _fecha(liq, hasta or (min(guardada, _tope(liq["periodo"])) if guardada else None))
     libros = {k: [c for c in liq["comprobantes"][k] if c["fecha"] <= hasta] for k in ("ventas", "compras")}
@@ -211,7 +228,7 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
         "hasta": hasta, "desde": f"{liq['periodo']}-01", "fin": fin_de_mes(liq["periodo"]), "tope": _tope(liq["periodo"]), "iva": iva, "a_favor": a_favor,
         "renglones": [{"nombre": n, "importe": i + 0} for n, i in renglones],
         "cantidad": {k: len(v) for k, v in libros.items()}, "fuente": fuente, "faltan": faltan,
-        "cargado": al, "vieja": bool(al and al[:10] < hasta), "saldos": _saldos(liq),
+        "cargado": al, "vieja": bool(al and al[:10] < hasta), "saldos": _saldos(liq), "saldo_de": saldo_de,
     }
 
 

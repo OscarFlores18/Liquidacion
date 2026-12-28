@@ -235,6 +235,8 @@ export interface Proyeccion {
   cargado: string | null;
   /** Lo de Xubio se bajó antes del día elegido. */
   vieja: boolean;
+  /** De dónde salen los saldos del mes anterior que se están usando. */
+  saldo_de: 'mano' | 'liquidacion' | 'xubio' | '';
   /** Los saldos a favor del mes anterior que se conocen. */
   saldos: { origen: 'liquidacion' | 'xubio'; periodo: string; saldo_tecnico: number; saldo_libre: number; completo: boolean }[];
 }

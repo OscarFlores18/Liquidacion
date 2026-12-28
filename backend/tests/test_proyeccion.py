@@ -98,7 +98,7 @@ def test_va_aparte_de_la_liquidacion():
 
 
 def test_arranca_del_saldo_de_xubio_salvo_que_se_elija_otro():
-    crear("2026-10", tecnico=0, libre=0)  # Con el mes anterior liquidado acá, igual manda Xubio.
+    crear("2026-10", tecnico=0, libre=0)  # Al mes anterior le falta ARCA: todavía no manda.
     p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
     p["avisos"] = [{"archivo": "x", "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (5100.10)."}]
     almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
@@ -111,6 +111,27 @@ def test_arranca_del_saldo_de_xubio_salvo_que_se_elija_otro():
     p = almacen.liquidacion(p["id"])
     almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
     assert p["iva"]["saldo_libre"] == 0
+
+
+def test_el_mes_anterior_liquidado_aca_le_gana_a_xubio():
+    octubre = crear("2026-10", tecnico=0, libre=0)  # Cerró con IVA a pagar: no pasa nada a favor.
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    url = f"/api/proyecciones/{p['id']}"
+    almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
+    almacen.guardar_liquidacion(p)
+    r = api.get(url).json()
+    assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (150.25, 2500.75, "xubio")
+    # Al completarse octubre manda su cierre, también en una proyección que ya estaba hecha.
+    octubre["archivos"].append({"clase": "arca", "nombre": "arca", "cantidad": 1, "cargado": "2026-11-02T10:00:00"})
+    almacen.guardar_liquidacion(octubre)
+    r = api.get(url).json()
+    assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (0, 0, "liquidacion")
+    assert renglon(r, "IVA Saldo a Favor del período anterior") == renglon(r, "IVA Saldo a Favor de Libre Disponibilidad del Período Anterior") == 0
+    assert [(s["origen"], s["saldo_libre"]) for s in r["saldos"]] == [("liquidacion", 0), ("xubio", 2500.75)]  # El de Xubio queda para comparar.
+    assert almacen.aplicar_saldos_iva(almacen.liquidacion(p["id"]), 1, 2) == ["saldos de IVA del mes anterior (quedaron los de tu liquidación)"]
+    # Lo que escribe la persona le gana a todo, y el otro casillero queda como se veía.
+    r = api.put(url, json={"saldo_libre": 10}).json()
+    assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (0, 10, "mano")
 
 
 def test_no_crea_el_mes_y_vacia_no_aparece():
