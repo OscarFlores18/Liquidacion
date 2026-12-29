@@ -29,7 +29,7 @@ from .calculo import ADICIONAL_BASE, ADICIONAL_IMPUESTO, JURISDICCIONES, es_mono
 LOGO = Path(__file__).parent / "recursos" / "logo.jpeg"
 CONTABLE = '_-* #,##0.00_-;\\-* #,##0.00_-;_-* "-"??_-;_-@_-'
 FORMATOS = {"importe": CONTABLE, "dos": "#,##0.00", "coef": "0.0000", "pct": "0.00%", "cant": "0", "fecha": "dd/mm/yyyy",
-            "mes": "mmm-yy", "gral": "General",
+            "mes": "mmm-yy", "gral": "General", "grande": '"$" #,##0.00',
             # Los del Excel de la provisión de IIBB.
             "pesos": '_-"$"\\ * #,##0.00_-;\\-"$"\\ * #,##0.00_-;_-"$"\\ * "-"??_-;_-@', "alic": "0.000",
             "pbase": '#,##0.00;[Red]\\-#,##0.00;"-"', "pcoef": '_-* #,##0.0000_-;\\-* #,##0.0000_-;_-* "-"??_-;_-@',
@@ -85,6 +85,10 @@ ESTILOS: dict[str, dict] = {
     "yfila": {"border": Border(bottom=Side(style="thin", color="A6A6A6")), "alignment": Alignment(vertical="center")},
     "ynota": {"font": Font(italic=True, size=9, color="556274")},
     "yfalta": {"font": Font(bold=True, size=9, color="9B2C2C")},
+    # El resultado, al pie, en un renglón destacado: rojo si paga, verde si le queda a favor.
+    **{f"yres{n}{que}": {"font": Font(bold=True, size=tam, color=tinta), "fill": PatternFill("solid", start_color=fondo),
+                         "alignment": Alignment(horizontal=lado, vertical="center", indent=1), "border": Border(**{x: Side(style="thin", color=tinta) for x in (lado, "top", "bottom")})}
+       for que, tinta, fondo in (("pagar", "B42318", "FEF3F2"), ("favor", "1F7A4D", "EEF8F2")) for n, tam, lado in (("", 12, "left"), ("importe", 15, "right"))},
     # La tabla de la hoja «Sirtac», como la muestra SIFERE.
     "stcab": {"font": Font(bold=True, size=10), "alignment": _CENTRO, "border": _CAJA},
     "sttotal": {"font": Font(bold=True, size=11), "fill": PatternFill("solid", start_color="EEECE1"), "border": _CAJA},

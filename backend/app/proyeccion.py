@@ -94,12 +94,12 @@ def ver(p: dict) -> dict:
     r = calcular(p)
     return {**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "saldo_tecnico": r["iva"]["tecnico_anterior"], "saldo_libre": r["iva"]["libre_anterior"],
             "sin_arca": not _entra_a_arca(p), **r,
-            **_sin_descontar(p),
+            **_sin_descontar(p, r["hasta"]),
             "hoja": borrador.pintar([_hoja(p, r)])[0]}
 
 
-def _sin_descontar(p: dict) -> dict:
-    """Lo que trajo Xubio sin decir de qué impuesto es, de mayor a menor, y los demás avisos."""
+def _sin_descontar(p: dict, hasta: str) -> dict:
+    """Lo que trajo Xubio hasta ese día sin decir de qué impuesto es, de mayor a menor, y los demás avisos."""
     avisos = p["avisos"]
     viejos = {a["archivo"] for a in avisos if "dato" not in a and "no se reconoció el concepto" in a["texto"]}
     if viejos:
@@ -113,19 +113,17 @@ def _sin_descontar(p: dict) -> dict:
             # Los avisos de los demás archivos quedan como estaban.
             avisos = [a for a in avisos if a["archivo"] not in viejos] + [
                 {"texto": t, **({"dato": leido.sin_impuesto[t]} if t in leido.sin_impuesto else {})} for t in leido.avisos]
-    datos = sorted((a["dato"] for a in avisos if "dato" in a), key=lambda d: -d["importe"])
+    datos = sorted((a["dato"] for a in avisos if "dato" in a and (a["dato"]["fecha"] or "") <= hasta), key=lambda d: -d["importe"])
     return {"avisos": [a["texto"].removeprefix("Xubio: ") for a in avisos if "dato" not in a],
             "sin_impuesto": datos, "sin_impuesto_total": round(sum(d["importe"] for d in datos), 2)}
 
 
 def lista() -> list[dict]:
-    """Las que tienen datos, para el historial."""
+    """Todas, para el historial. Las que se crearon y todavía no trajeron nada van con «cargada» en falso."""
     salida = []
     for p in almacen.proyecciones():
-        if not p["archivos"]:
-            continue
         r = calcular(p)
-        salida.append({**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "hasta": r["hasta"], "a_pagar": r["iva"]["a_pagar"], "a_favor": r["a_favor"]})
+        salida.append({**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "cargada": bool(p["archivos"]), "hasta": r["hasta"], "a_pagar": r["iva"]["a_pagar"], "a_favor": r["a_favor"]})
     return salida
 
 
@@ -187,7 +185,7 @@ def _de_arca(liq: dict) -> dict | None:
     a = liq.get("iva_arca")
     if not a or a["periodo"] != mes_anterior(liq["periodo"]):
         return None
-    return {**a, "saldo_tecnico": a["tecnico"], "saldo_libre": a["libre"] if a["disponible"] is None else a["disponible"], "explicacion": _explicacion(a)}
+    return {**a, "saldo_tecnico": a["tecnico"], "saldo_libre": a["libre"] if a["disponible"] is None else a["disponible"], "explicacion": _explicacion(a), "posterior": a.get("posterior", False)}
 
 
 def _explicacion(a: dict) -> list[str]:
@@ -266,6 +264,13 @@ def calcular(liq: dict, hasta: str | None = None) -> dict:
     }
 
 
+def resultado(p: dict) -> tuple[str, Decimal, str]:
+    """(lo que se destaca al pie, el importe, «pagar» o «favor»)."""
+    if p["iva"]["a_pagar"]:
+        return "Tiene que pagar de IVA", p["iva"]["a_pagar"], "pagar"
+    return ("Tiene IVA a favor" if p["a_favor"] else "No tiene que pagar IVA"), p["a_favor"], "favor"
+
+
 def _hoja(liq: dict, p: dict) -> borrador.Hoja:
     """La hoja para mandarle al cliente, como la «Posición IVA» de Xubio: la misma que se ve en la vista previa y que baja en Excel."""
     h = borrador.Hoja("Posición IVA", [17, 15, 32, 20])
@@ -298,6 +303,12 @@ def _hoja(liq: dict, p: dict) -> borrador.Hoja:
         for g, frase in enumerate(a["explicacion"], start=g + 1):
             h.poner(f"A{g}", frase, "ynota", hasta=f"D{g}")
         f = g
+    # Lo que el cliente tiene que ver de un vistazo.
+    texto, importe, que = resultado(p)
+    h.poner(f"A{f + 2}", texto, f"yres{que}", hasta=f"B{f + 2}")
+    h.poner(f"C{f + 2}", float(importe), f"yresimporte{que}", "grande", hasta=f"D{f + 2}")
+    h.altos[f + 2] = 28
+    f += 2
     h.poner(f"A{f + 2}", "Es una estimación con lo registrado hasta esa fecha. Puede cambiar al cerrar el mes.", "ynota", hasta=f"D{f + 2}")
     if p["faltan"]:
         h.poner(f"A{f + 3}", f"Todavía falta: {', '.join(p['faltan'])}.", "yfalta", hasta=f"D{f + 3}")

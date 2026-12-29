@@ -74,7 +74,7 @@ def borrar_cliente(id_: str) -> None:
             raise ValueError("El cliente tiene liquidaciones: borralas primero.")
         suyas = [p for p in proyecciones() if p["cliente_id"] == id_]
         if any(p["archivos"] for p in suyas):
-            raise ValueError("El cliente tiene proyecciones de IVA: borralas primero, en Liquidaciones.")
+            raise ValueError("El cliente tiene proyecciones de IVA: borralas primero, en Proyecciones.")
         for p in suyas:  # se abrieron, pero nunca se trajo nada
             borrar_liquidacion(p["id"])
         _escribir(DATOS / "clientes.json", [c for c in clientes() if c["id"] != id_])

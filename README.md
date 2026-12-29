@@ -34,7 +34,7 @@ Excel. Si de algo no hubo movimientos, se marca «No hubo en el mes».
 
 ### Proyección de IVA
 
-«Crear una proyección de IVA», en el inicio, debajo del botón de la liquidación: cuánto IVA va a pagar el cliente con lo
+En **Proyecciones**: se elige el cliente y el mes, y ahí mismo queda el historial. Dice cuánto IVA va a pagar el cliente con lo
 registrado hasta un día del mes, como mucho hoy. No toca la liquidación. El bot entra a Xubio y a ARCA: toma el saldo de IVA de la declaración presentada (Portal IVA) y le resta lo compensado (Cuentas Tributarias). Es el único que trabaja con Chrome a la vista; los demás van ocultos.
 
 ### Si un bot falla

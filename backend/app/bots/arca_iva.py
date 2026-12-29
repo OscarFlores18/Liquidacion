@@ -238,8 +238,9 @@ def bajar(pedido: Pedido) -> None:
         if not (pedido.iva_arca or {}).get("libre"):
             return
         if not ultima:
-            pedido.problemas.append("Ya hay una declaración de IVA posterior: el saldo de hoy en Cuentas Tributarias no es el de ese mes, "
-                                    "así que no se miró si hubo compensaciones.")
+            # No es una falla: Cuentas Tributarias solo muestra el saldo de hoy, que ya no es el de ese mes.
+            pedido.iva_arca["posterior"] = True
+            pedido.avisar("Ya hay una declaración de IVA posterior: no se mira Cuentas Tributarias")
             return
         page.bring_to_front()
         pedido.intentar("Cuentas Tributarias", page, lambda: _cuentas(page, pedido))

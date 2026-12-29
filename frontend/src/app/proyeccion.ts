@@ -12,11 +12,11 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
   selector: 'app-pantalla-proyeccion',
   imports: [Avance, CampoImporte, CuitPipe, FechaPipe, ImportePipe, PeriodoPipe, Planilla, RouterLink],
   template: `
-    @if (error(); as e) { <div class="mf-aviso mf-aviso-error" role="alert">{{ e }} <a class="lq-link" routerLink="/liquidaciones">Volver a la lista</a></div> }
+    @if (error(); as e) { <div class="mf-aviso mf-aviso-error" role="alert">{{ e }} <a class="lq-link" routerLink="/proyecciones">Volver a la lista</a></div> }
     @if (datos(); as d) {
       <section class="mf-panel ej-cab lq-cab">
         <div class="ej-cab-fila">
-          <a class="lq-volver" routerLink="/liquidaciones" aria-label="Volver a Liquidaciones" title="Volver a Liquidaciones"><span aria-hidden="true">←</span> Liquidaciones</a>
+          <a class="lq-volver" routerLink="/proyecciones" aria-label="Volver a Proyecciones" title="Volver a Proyecciones"><span aria-hidden="true">←</span> Proyecciones</a>
           <div class="ej-cab-info">
             <h2 class="mf-titulo-pantalla">{{ d.cliente }}</h2>
             <p class="mf-sub"><strong>Proyección de IVA de {{ d.periodo | periodo }}</strong> · CUIT {{ d.cuit | cuit }}</p>
@@ -67,8 +67,13 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
 
           @if (d.sin_impuesto.length) {
             <div class="mf-aviso mf-aviso-alerta">
-              <strong>Hay $ {{ d.sin_impuesto_total | importe }} en Xubio que no se descontaron</strong>, porque no dicen si son de IVA o de Ingresos Brutos.
-              Mirá qué percepción dice cada factura. Si es de IVA, corregí el concepto en Xubio y tocá «Actualizar datos».
+              <div class="py-sin-cab">
+                <strong>Hay $ {{ d.sin_impuesto_total | importe }} en Xubio que no se descontaron</strong>
+                <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [attr.aria-expanded]="!sinOculto()" aria-controls="py-sin" (click)="alternarSin()">{{ sinOculto() ? 'Ver detalle (' + d.sin_impuesto.length + ')' : 'Ocultar' }}</button>
+              </div>
+              @if (!sinOculto()) {
+              <div id="py-sin">
+              No dicen si son de IVA o de Ingresos Brutos. Mirá qué percepción dice cada factura. Si es de IVA, corregí el concepto en Xubio y tocá «Actualizar datos».
               <div class="py-sin">
                 <table>
                   <thead><tr><th scope="col">Fecha</th><th scope="col">Proveedor</th><th scope="col">Factura</th><th scope="col">Concepto en Xubio</th><th scope="col">Importe</th></tr></thead>
@@ -78,19 +83,31 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                   <tfoot><tr><th scope="row" colspan="4">Total ({{ d.sin_impuesto.length }})</th><td>{{ d.sin_impuesto_total | importe }}</td></tr></tfoot>
                 </table>
               </div>
+              </div>
+              }
             </div>
           }
           @if (d.avisos.length) { <div class="mf-aviso mf-aviso-alerta"><strong>Para revisar en Xubio:</strong><ul>@for (a of d.avisos; track $index) { <li>{{ a }}</li> }</ul></div> }
           <div class="py-grilla">
             <div class="lq-columna">
               <section class="mf-panel" aria-labelledby="t-hasta">
-                <h3 id="t-hasta" class="py-titulo">¿Hasta qué día?</h3>
-                <input class="mf-input w-full" type="date" aria-labelledby="t-hasta" [min]="d.desde" [max]="d.tope" [value]="d.hasta" [disabled]="ocupada()" (change)="elegir($any($event.target))" />
+                <h3 id="t-hasta" class="py-titulo">¿Hasta qué día de {{ d.periodo | periodo }}?</h3>
+                <div class="py-mes" role="group" aria-labelledby="t-hasta">
+                  @for (s of semana; track $index) { <span aria-hidden="true">{{ s }}</span> }
+                  @for (x of calendario(); track x.dia) {
+                    <button type="button" [style.grid-column-start]="x.columna" [class.py-dentro]="x.dia < d.hasta" [attr.aria-pressed]="x.dia === d.hasta" [attr.aria-label]="x.dia | fecha"
+                      [disabled]="ocupada() || x.dia > d.tope" [title]="x.dia > d.tope ? 'Todavía no hay datos de ese día' : ''" (click)="cambiar({ hasta: x.dia })">{{ x.numero }}</button>
+                  }
+                </div>
                 <div class="py-dias">
                   @for (x of dias(); track x.dia) {
                     <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [class.mf-btn-elegido]="d.hasta === x.dia" [attr.aria-pressed]="d.hasta === x.dia" [disabled]="ocupada()" (click)="cambiar({ hasta: x.dia })">{{ x.nombre }}</button>
                   }
                 </div>
+                @if (d.cargado) {
+                  <p class="mf-ayuda px-1">Son solo datos de {{ d.periodo | periodo }}, traídos de Xubio del {{ d.desde | fecha }} al {{ (d.cargado.slice(0, 10) < d.fin ? d.cargado.slice(0, 10) : d.fin) | fecha }}.
+                    Al elegir un día se suma hasta ese día, sin volver a buscar. Se trajeron el {{ d.cargado.slice(0, 10) | fecha }}: para traer lo nuevo, tocá «Actualizar datos».</p>
+                }
               </section>
 
               @if (d.arca?.compensado) {
@@ -104,7 +121,7 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
               }
 
               <section class="mf-panel" aria-labelledby="t-saldos">
-                <h3 id="t-saldos" class="py-titulo">Saldo de IVA a favor del mes anterior</h3>
+                <h3 id="t-saldos" class="py-titulo">Saldo de IVA a favor que viene de {{ mesPrevio() | periodo }}</h3>
                 <div class="py-saldo"><span>1.º párrafo <small>Saldo técnico</small></span>
                   <app-importe etiqueta="Saldo técnico a favor del mes anterior" [valor]="d.saldo_tecnico" (cambio)="cambiar({ saldo_tecnico: $event })" /></div>
                 <div class="py-saldo"><span>2.º párrafo <small>Libre disponibilidad</small></span>
@@ -112,18 +129,27 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                 @if (d.saldo_de === 'arca') { <p class="mf-ayuda">Sale de ARCA{{ d.arca?.compensado ? ': el 2.º párrafo es el saldo final de Cuentas Tributarias' : ', de la declaración presentada' }}.</p> }
                 @else if (d.saldo_de === 'liquidacion') { <p class="mf-ayuda">Es el cierre del mes anterior que liquidaste acá.</p> }
                 @else if (d.saldo_de === 'xubio') { <p class="mf-ayuda">Lo dice Xubio, y puede ser un saldo viejo: el mes anterior no está liquidado acá, o le faltan archivos. Revisalo.</p> }
-                @for (a of avisosSaldo(); track a.origen) {
-                  <div class="py-propuesta">
-                    <strong>{{ ORIGEN[a.origen] }} dice, de {{ a.periodo | periodo }}:</strong>
-                    <span>1.º párrafo <b>{{ a.saldo_tecnico | importe }}</b></span>
-                    <span>2.º párrafo <b>{{ a.saldo_libre | importe }}</b></span>
-                    @if (!a.completo) { <small>A ese mes le faltan archivos: puede no ser el definitivo.</small> }
-                    @if (a.distinto) { <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [disabled]="ocupada()" [attr.aria-label]="'Usar los saldos de ' + ORIGEN[a.origen]" (click)="cambiar({ saldo_tecnico: a.saldo_tecnico, saldo_libre: a.saldo_libre })">Usar esos saldos</button> }
-                  </div>
+                @if (d.saldo_de === 'arca' && avisosSaldo().length) {
+                  <button type="button" class="mf-btn-link" [attr.aria-expanded]="otros()" (click)="otros.set(!otros())">{{ otros() ? 'Ocultar los otros saldos' : 'Ver qué saldo dice ' + quienes() }}</button>
+                }
+                @if (d.saldo_de !== 'arca' || otros()) {
+                  @for (a of avisosSaldo(); track a.origen) {
+                    <div class="py-propuesta">
+                      <strong>{{ ORIGEN[a.origen] }} dice, de {{ a.periodo | periodo }}:</strong>
+                      <span>1.º párrafo <b>{{ a.saldo_tecnico | importe }}</b></span>
+                      <span>2.º párrafo <b>{{ a.saldo_libre | importe }}</b></span>
+                      @if (!a.completo) { <small>A ese mes le faltan archivos: puede no ser el definitivo.</small> }
+                      @if (a.distinto) { <button type="button" class="mf-btn mf-btn-suave mf-btn-mini" [disabled]="ocupada()" [attr.aria-label]="'Usar los saldos de ' + ORIGEN[a.origen]" (click)="cambiar({ saldo_tecnico: a.saldo_tecnico, saldo_libre: a.saldo_libre })">Usar esos saldos</button> }
+                    </div>
+                  }
                 }
               </section>
 
-              @if (d.arca && d.arca.disponible === null && d.arca.libre) { <p class="mf-ayuda px-1">No se pudo mirar en Cuentas Tributarias si a ese saldo se le restó algo.</p> }
+              @if (d.arca && d.arca.disponible === null && d.arca.libre) {
+                <p class="mf-ayuda px-1">{{ d.arca.posterior
+                  ? 'Es el saldo que se declaró. Como ya se presentó un mes más nuevo, ARCA no muestra si después se usó una parte para pagar otras deudas.'
+                  : 'Es el saldo que se declaró. No se comprobó si después se usó una parte para pagar otras deudas.' }}</p>
+              }
               @else if (!d.arca && d.sin_arca) { <p class="mf-ayuda px-1">Para tomar el saldo de la declaración presentada falta la clave de ARCA del cliente: se carga en Clientes.</p> }
             </div>
 
@@ -188,13 +214,30 @@ export class PantallaProyeccion {
     }
   }
 
-  protected elegir(campo: HTMLInputElement): void {
-    const d = this.datos()!, dia = campo.value;
-    if (dia && dia >= d.desde && dia <= d.tope) return void this.cambiar({ hasta: dia });
-    campo.value = d.hasta;
-    // Con el teclado se puede escribir cualquier fecha: el calendario ya no la ofrece.
-    if (dia > d.tope) this.avisos.error(`Se puede elegir hasta el ${new FechaPipe().transform(d.tope)}: después todavía no hay datos.`);
+  /** El detalle de lo que no se descontó: se recuerda si se ocultó. */
+  protected readonly sinOculto = signal(localStorage.getItem('proyeccion-sin-oculto') === '1');
+
+  protected alternarSin(): void {
+    this.sinOculto.update((x) => !x);
+    localStorage.setItem('proyeccion-sin-oculto', this.sinOculto() ? '1' : '0');
   }
+
+  /** Con el saldo de ARCA, los demás quedan guardados: solo sirven para comparar. */
+  protected readonly otros = signal(false);
+  protected readonly quienes = computed(() => this.avisosSaldo().map((a) => (a.origen === 'xubio' ? 'Xubio' : 'la liquidación hecha acá')).join(' y '));
+  protected readonly mesPrevio = computed(() => {
+    const [anio, mes] = this.datos()!.periodo.split('-').map(Number);
+    return mes === 1 ? `${anio - 1}-12` : `${anio}-${String(mes - 1).padStart(2, '0')}`;
+  });
+
+  protected readonly semana = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
+  /** Solo los días del mes que se proyecta: no se puede ir a otro. */
+  protected readonly calendario = computed(() => {
+    const { periodo, fin } = this.datos()!, [anio, mes] = periodo.split('-').map(Number);
+    return Array.from({ length: Number(fin.slice(8)) }, (_, i) => ({
+      numero: i + 1, dia: `${periodo}-${String(i + 1).padStart(2, '0')}`, columna: i ? null : ((new Date(anio, mes - 1, 1).getDay() + 6) % 7) + 1,
+    }));
+  });
 
   protected cambiar(datos: Partial<Pick<Proyeccion, 'hasta' | 'saldo_tecnico' | 'saldo_libre'>>): Promise<void> {
     return this.hacer(async () => this.datos.set(await this.api.cambiarProyeccion(this.id(), datos)));

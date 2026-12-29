@@ -47,7 +47,8 @@ type Tarea = 'bajar' | 'cuentas' | 'probar' | 'subir';
                 <strong class="nc-nombre">{{ c.cliente }}</strong>
                 <span class="mono mf-tenue text-xs">{{ c.cuit | cuit }}</span>
                 @if (c.listo) {
-                  <span class="pv-estado pv-estado-ok">✓ {{ c.cantidad }} {{ c.cantidad === 1 ? 'venta' : 'ventas' }} · {{ c.base | importe }}</span>
+                  <span class="pv-estado pv-estado-ok">✓ {{ c.cantidad }} {{ c.cantidad === 1 ? 'venta' : 'ventas' }} · Base {{ c.base | importe }}</span>
+                  <span class="pv-estado">IVA {{ c.iva | importe }}</span>
                 } @else if (c.error) {
                   <span class="pv-estado pv-estado-error" [title]="c.error">No se pudo bajar: {{ c.error }}</span>
                 } @else {
@@ -219,8 +220,15 @@ type Tarea = 'bajar' | 'cuentas' | 'probar' | 'subir';
             } @else {
               <p class="pv-aviso pv-xl-aviso">Estas ventas se bajaron antes de que el programa guardara el archivo original: volvé a apretar «Bajar ventas de Xubio» para verlo como vino.</p>
             }
-            <p class="pv-xl-lee">El programa toma de ese archivo <strong>{{ d.ventas.length }} comprobantes</strong>. La suma del neto, <strong>{{ d.totales.neto | importe }}</strong>,
-              es la base imponible de la provisión.</p>
+            <p class="pv-xl-lee">El programa toma de ese archivo <strong>{{ d.ventas.length }} comprobantes</strong>. {{ d.mono ? 'Es monotributista: su base es el total facturado, ' + (d.totales.total | importe) + '.' : 'La columna Total no se usa.' }}</p>
+            @if (!d.mono) { <dl class="pv-toma">
+              <div><dt>Neto gravado 21 %</dt><dd>{{ d.importes.neto['21'] | importe }}</dd></div>
+              <div><dt>Neto gravado 10,5 %</dt><dd>{{ d.importes.neto['10.5'] | importe }}</dd></div>
+              <div><dt>Neto gravado 27 %</dt><dd>{{ d.importes.neto['27'] | importe }}</dd></div>
+              <div><dt>No gravado exento</dt><dd>{{ d.importes.exento | importe }}</dd></div>
+              <div class="pv-toma-base"><dt>Suma para la provisión</dt><dd>{{ d.importes.base | importe }}</dd></div>
+              <div><dt>IVA 21, 10,5 y 27 %</dt><dd>{{ d.importes.iva | importe }}</dd></div>
+            </dl> }
           } @else {
             <p class="mf-vacio">Cargando…</p>
           }

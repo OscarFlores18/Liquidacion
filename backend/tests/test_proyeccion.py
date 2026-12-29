@@ -85,12 +85,14 @@ def test_va_aparte_de_la_liquidacion():
     assert (p["hasta"], p["saldo_libre"], p["saldo_tecnico"]) == ("2026-11-10", 0, 150.25) and renglon(p, "IVA Saldo del impuesto a favor de la ARCA") == 198650
     h = openpyxl.load_workbook(io.BytesIO(api.get(f"{url}/excel").content)).active
     assert ("IVA Saldo del impuesto a favor de la ARCA", 198650) in [(f[0].value, f[3].value) for f in h.iter_rows(max_col=4)]
+    # Al pie, destacado, si paga o le queda a favor.
+    assert [(f[2].value, f[2].font.b, f[2].font.color.rgb) for f in h.iter_rows() if f[0].value == "Tiene que pagar de IVA"] == [(198650, True, "00B42318")]
     # La vista previa es esa misma hoja.
     previa = {c["ref"]: c["v"] for f in p["hoja"]["filas"] for c in f if c.get("ref")}
     assert previa and all((v or None) == (h[ref].value or None) for ref, v in previa.items())
     # En el historial sale con el día de los datos; el mes liquidado no se tocó y sigue siendo uno solo.
     (x,) = [y for y in api.get("/api/proyecciones").json() if y["id"] == p["id"]]
-    assert (x["hasta"], x["a_pagar"], x["a_favor"]) == ("2026-11-10", 198650, 0)
+    assert x["cargada"] and (x["hasta"], x["a_pagar"], x["a_favor"]) == ("2026-11-10", 198650, 0)
     assert almacen.liquidacion(liq["id"]) == liq and not any(y["id"].startswith("proy") for y in api.get("/api/liquidaciones").json())
     assert abrir(liq)["hasta"] == "2026-11-10"  # Abrir de nuevo no la pisa.
     assert api.delete(url).status_code == 204 and api.get(url).status_code == 404 and almacen.liquidacion(liq["id"]) == liq
@@ -134,11 +136,12 @@ def test_el_mes_anterior_liquidado_aca_le_gana_a_xubio():
     assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (0, 10, "mano")
 
 
-def test_no_crea_el_mes_y_vacia_no_aparece():
+def test_no_crea_el_mes_y_vacia_aparece_sin_datos():
     cliente = crear()["cliente_id"]
     p = abrir({"cliente_id": cliente, "periodo": "2026-09"})
     assert not any(y["periodo"] == "2026-09" for y in api.get("/api/liquidaciones").json())
-    assert p["faltan"] and p["id"] not in [y["id"] for y in api.get("/api/proyecciones").json()]
+    (x,) = [y for y in api.get("/api/proyecciones").json() if y["id"] == p["id"]]
+    assert p["faltan"] and not x["cargada"] and x["a_pagar"] == x["a_favor"] == 0
 
 
 def test_el_bot_va_solo_a_xubio_y_al_iva_de_arca(monkeypatch):
@@ -370,3 +373,45 @@ def test_si_arca_vuelve_a_pedir_la_clave_se_abre_de_nuevo(monkeypatch):
     # A la tercera se avisa, y la última queda abierta para la foto.
     texto, cerradas = probar("ingreso", "ingreso", "ingreso")
     assert "volvió a pedir la clave" in texto and cerradas == [True, True, False]
+
+
+def test_el_pie_dice_si_paga_o_le_queda_a_favor():
+    def pie(a_pagar, a_favor):
+        return proyeccion.resultado({"iva": {"a_pagar": a_pagar}, "a_favor": a_favor})
+    assert pie(10, 0) == ("Tiene que pagar de IVA", 10, "pagar") and pie(0, 5) == ("Tiene IVA a favor", 5, "favor")
+    assert pie(0, 0) == ("No tiene que pagar IVA", 0, "favor")
+
+
+def test_las_ventas_y_las_compras_se_cortan_en_la_fecha():
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    base = {**p["comprobantes"]["ventas"][0], "neto": {"21": 1000.0}, "iva": {"21": 210.0}, "no_gravado": 0.0, "total": 1210.0}
+    for libro in ("ventas", "compras"):
+        p["comprobantes"][libro] = [{**base, "fecha": f"2026-11-{d}"} for d in ("05", "10", "11")]
+    r = proyeccion.calcular(p, "2026-11-10")
+    assert (r["iva"]["debito"], r["iva"]["credito"], r["cantidad"]) == (420, 420, {"ventas": 2, "compras": 2})
+
+
+def test_lo_que_no_se_desconto_tambien_se_corta_en_la_fecha():
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    p["avisos"] = [{"archivo": "x", "texto": d, "dato": {"fecha": d, "nombre": "INVENTADA", "numero": "1", "concepto": "Otras", "importe": i}}
+                   for d, i in (("2026-10-30", 5.0), ("2026-11-10", 10.0), ("2026-11-28", 100.0))]
+    assert proyeccion._sin_descontar(p, "2026-11-15")["sin_impuesto_total"] == 15
+    assert len(proyeccion._sin_descontar(p, "2026-11-30")["sin_impuesto"]) == 3
+
+
+def test_con_un_mes_posterior_presentado_no_mira_cuentas_tributarias(monkeypatch):
+    """No es una falla: ARCA solo muestra el saldo de hoy. Se guarda para explicarlo en la pantalla."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from app.bots import arca_iva
+    datos = {"periodo": "2026-10", "presentada": "2026-11-18", "tecnico": 0.0, "libre": 5100.0, "disponible": None, "compensado": 0.0}
+    pedido = SimpleNamespace(iva_arca=dict(datos), problemas=[], avisar=lambda _: None)
+    monkeypatch.setattr(arca_iva, "navegador", lambda _: nullcontext("pagina"))
+    monkeypatch.setattr(arca_iva, "_entrar", lambda *_: None)
+    monkeypatch.setattr(arca_iva, "_portal_iva", lambda *_: False)
+    monkeypatch.setattr(arca_iva, "_cuentas", lambda *_: pytest.fail("no tiene que abrir Cuentas Tributarias"))
+    arca_iva.bajar(pedido)
+    assert pedido.iva_arca["posterior"] and pedido.problemas == []
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    almacen.aplicar_iva_arca(p, pedido.iva_arca)
+    assert proyeccion.ver(p)["arca"]["posterior"] and proyeccion.ver(p)["saldo_libre"] == 5100

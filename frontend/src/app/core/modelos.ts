@@ -197,6 +197,8 @@ export interface ResumenProyeccion {
   cliente: string;
   cuit: string;
   periodo: string;
+  /** Si ya se trajeron los datos de Xubio. */
+  cargada: boolean;
   /** Hasta qué día tiene datos. */
   hasta: string;
   a_pagar: number;
@@ -217,7 +219,9 @@ export interface Proyeccion {
   /** La declaración de IVA del mes anterior y lo que se le restó por deudas de otros meses. «disponible» es el saldo final: null si no se pudo mirar. */
   arca: { periodo: string; presentada: string; tecnico: number; libre: number; disponible: number | null; compensado: number;
     /** La compensación, en palabras. Vacía si no hubo. */
-    explicacion: string[] } | null;
+    explicacion: string[];
+    /** Ya se presentó un mes posterior: Cuentas Tributarias no sirve para saber cómo estaba este saldo. */
+    posterior: boolean } | null;
   iva: { debito: number; credito: number; a_pagar: number; tecnico_anterior: number; libre_anterior: number; retenciones: number; percepciones: number; compensaciones: number };
   a_favor: number;
   /** Lo que Xubio trajo sin decir de qué impuesto es: no se descontó. */
@@ -279,7 +283,7 @@ export interface CeldaPapel {
   ref?: string;
   v?: string | number | null;
   e?: string;
-  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral' | 'pesos' | 'alic' | 'pbase' | 'pcoef' | 'palic' | 'pcant' | 'pcont';
+  f?: 'importe' | 'dos' | 'coef' | 'pct' | 'cant' | 'fecha' | 'mes' | 'gral' | 'pesos' | 'alic' | 'pbase' | 'pcoef' | 'palic' | 'pcant' | 'pcont' | 'grande';
   /** Lados que llevan borde por estar en el marco de un recuadro: l, r, t, b. */
   b?: string;
   c?: number;
@@ -323,7 +327,7 @@ export interface Comparacion {
 export interface ProvisionCliente {
   id: string; cliente: string; cuit: string;
   /** Si ya están las ventas del mes bajadas de Xubio. */
-  listo: boolean; bajado: string; error: string; cantidad: number; base: number; anticipo: number; avisos: string[];
+  listo: boolean; bajado: string; error: string; cantidad: number; base: number; iva: number; anticipo: number; avisos: string[];
   filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
   /** Las cuentas del asiento: las de su empresa en Xubio, las elegidas y las recomendadas. */
   cuentas: CuentasAsiento;
@@ -343,6 +347,10 @@ export interface TraidoXubio {
   archivo: string; cuando: string;
   ventas: { fecha: string; tipo: string; numero: string; nombre: string; cuit: string; neto: number; iva: number; otros: number; total: number }[];
   totales: { neto: number; iva: number; otros: number; total: number };
+  /** Lo que toma la provisión: la base es el neto de las tres alícuotas más lo exento, sin el IVA. */
+  /** Monotributista: no discrimina IVA, su base es el total facturado. */
+  mono: boolean;
+  importes: { neto: Record<'21' | '10.5' | '27', number>; exento: number; base: number; iva: number; fuera: number };
   /** El archivo tal como lo bajó el bot, hoja por hoja. */
   hojas: { nombre: string; filas: string[][]; faltan: number }[];
 }

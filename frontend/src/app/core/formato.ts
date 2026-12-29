@@ -63,3 +63,19 @@ export class FechaPipe implements PipeTransform {
     return valor ? valor.slice(0, 10).split('-').reverse().join('/') : '';
   }
 }
+
+/** «2026-10», tantos meses para atrás; con 0, el que está en curso. */
+export function mesAnterior(cuantos: number): string {
+  const hoy = new Date();
+  const d = new Date(hoy.getFullYear(), hoy.getMonth() - cuantos, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** «Noviembre»; con el año solo si no es el de hoy. */
+export function nombreMes(m: string): string {
+  const [mes, anio] = new PeriodoPipe().transform(m).split(' de ');
+  return mes.charAt(0).toUpperCase() + mes.slice(1) + (anio === mesAnterior(0).slice(0, 4) ? '' : ` ${anio}`);
+}
+
+/** Sin acentos ni mayúsculas, para buscar. */
+export const simple = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();

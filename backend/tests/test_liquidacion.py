@@ -905,6 +905,26 @@ def test_provision_de_iibb_del_mes():
     assert api.get("/api/provision", params={"periodo": "2026-13"}).status_code == 400
 
 
+def test_la_provision_toma_el_neto_de_las_tres_alicuotas_y_lo_exento():
+    """Ni el IVA, ni las percepciones, ni el Total de Xubio entran en la base; el neto al 2,5 o 5 % se avisa."""
+    liq = almacen.liquidacion(importar()["id"])
+    venta = {**liq["comprobantes"]["ventas"][0], "neto": {"21": 1000.0, "10.5": 200.0, "27": 100.0}, "iva": {"21": 210.0, "10.5": 21.0, "27": 27.0},
+             "no_gravado": 50.0, "internos": 7.0, "percepcion_iibb": 30.0, "percepcion_iva": 0.0, "retencion_iva": 0.0, "total": 1645.0}
+    nota = {**venta, "neto": {"21": -100.0}, "iva": {"21": -21.0}, "no_gravado": -10.0, "internos": 0.0, "percepcion_iibb": 0.0, "total": -131.0}
+    cliente = almacen.cliente(liq["cliente_id"])
+    provision.anotar("2025-04", cliente["id"], ventas=[venta, nota], archivo="v.xlsx", error="")
+    b = provision.bloque(cliente, "2025-04")
+    assert (b["base"], b["iva"]) == (1240, 237) and not any("no se toman" in a for a in b["avisos"])
+    assert abs(sum(f["base"] - f["ajuste_base"] for f in b["filas"]) - 1240 * sum(f["coeficiente"] for f in b["filas"])) < 0.05
+    d = api.get(f"/api/provision/2025-04/ventas/{cliente['id']}").json()
+    assert d["importes"] == {"neto": {"21": 900, "10.5": 200, "27": 100}, "exento": 40, "base": 1240, "iva": 237, "fuera": 0} and not d["mono"]
+    provision.anotar("2025-04", cliente["id"], ventas=[{**venta, "neto": {"21": 1000.0, "5": 300.0}}])
+    b = provision.bloque(cliente, "2025-04")
+    assert b["base"] == 1050 and any("300,00" in a and "no se toman" in a for a in b["avisos"])
+    # El monotributista sigue con el total facturado.
+    assert provision.bloque({**cliente, "categoria": "mono"}, "2025-04")["base"] == 1645
+
+
 def test_la_provision_sale_de_los_clientes_cargados():
     """Sin las ventas del mes el cliente aparece pero no va a la hoja; sin elegir a nadie, la hoja lo dice."""
     liq = almacen.liquidacion(importar()["id"])

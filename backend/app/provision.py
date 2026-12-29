@@ -1,8 +1,8 @@
 """Asiento de provisión de IIBB: una hoja por mes con un bloque por cliente, como el Excel del estudio.
 
 Se eligen clientes de los cargados en Clientes. De Xubio se baja el Libro IVA Ventas del mes de cada
-uno (la base imponible, con la misma cuenta que la liquidación) y se reparte entre las jurisdicciones
-con el coeficiente y la alícuota de la ficha del cliente. Lo bajado se guarda en
+uno. La base imponible es el neto gravado al 21, 10,5 y 27 % más lo no gravado o exento, sin el IVA ni las
+percepciones, y se reparte entre las jurisdicciones con el coeficiente y la alícuota de la ficha del cliente. Lo bajado se guarda en
 datos/provision/AAAA-MM.json para no tener que bajarlo de nuevo.
 """
 
@@ -17,6 +17,21 @@ from .borrador import Hoja, escribir, guardar, pintar
 from .calculo import JURISDICCIONES
 
 _NOMBRES = {901: "CABA", 902: "BUENOS AIRES", 923: "T.DEL FUEGO A.I.A.S.", 922: "SGO. DEL ESTERO"}
+
+
+# Las columnas del Libro IVA Ventas que toma la provisión.
+ALICUOTAS = ("21", "10.5", "27")
+
+
+def importes(ventas: list[dict]) -> dict:
+    """Lo que se toma de las ventas: el neto por alícuota, lo no gravado o exento, la base y el IVA. «fuera» es el neto de otras alícuotas."""
+    def suma(valores) -> float:
+        return round(sum(valores), 2)
+    neto = {a: suma(v["neto"].get(a, 0) for v in ventas) for a in ALICUOTAS}
+    exento = suma(v["no_gravado"] for v in ventas)
+    return {"neto": neto, "exento": exento, "base": suma([*neto.values(), exento]),
+            "iva": suma(v["iva"].get(a, 0) for v in ventas for a in ALICUOTAS),
+            "fuera": suma(n for v in ventas for a, n in v["neto"].items() if a not in ALICUOTAS)}
 
 
 def _rotulo(codigo: int) -> str:
@@ -101,12 +116,14 @@ def bloque(cliente: dict, periodo: str) -> dict:
     dato = bajados(periodo).get(cliente["id"], {})
     salida = {"id": cliente["id"], "cliente": cliente["nombre"], "cuit": cliente["cuit"], "listo": False,
               "bajado": dato.get("cuando", "") if "ventas" in dato else "", "error": dato.get("error", ""),
-              "cantidad": 0, "base": 0.0, "anticipo": 0.0, "filas": [], "avisos": [],
+              "cantidad": 0, "base": 0.0, "iva": 0.0, "anticipo": 0.0, "filas": [], "avisos": [],
               "cuentas": cuentas(cliente["id"]), "asiento": dato.get("asiento", "")}
     if "ventas" not in dato:
         return salida
     liq = almacen.nueva(f"provision_{cliente['id']}_{periodo}", cliente, periodo)
-    liq["comprobantes"]["ventas"] = dato["ventas"]
+    mono = calculo.es_monotributista(liq)
+    # El monotributista no discrimina IVA: su base es lo facturado. En los demás, cada venta suma su neto y lo exento.
+    liq["comprobantes"]["ventas"] = dato["ventas"] if mono else [{**v, "neto": {"21": importes([v])["base"]}} for v in dato["ventas"]]
     if "provincias" in dato:
         liq["comprobantes"]["provincias"] = dato["provincias"]
         liq["archivos"] = [{"clase": "ventas_provincia"}]
@@ -126,9 +143,12 @@ def bloque(cliente: dict, periodo: str) -> dict:
         avisos.append("El cliente no tiene jurisdicciones: cargalas en Clientes.")
     elif abs(suma - 1) > 0.00005 and not r["iibb"]["reparto_ok"]:
         avisos.append(f"Los coeficientes del cliente suman {suma:g} y tienen que sumar 1: corregilos en Clientes.")
+    suyo = importes(dato["ventas"])
+    if suyo["fuera"] and not mono:
+        avisos.append(f"Hay {calculo.pesos(suyo['fuera'])} de neto al 2,5 o al 5 % que no se toman: la provisión usa el 21, el 10,5, el 27 y lo exento.")
     if not dato["ventas"]:
         avisos.append("Xubio no tiene ventas de este mes.")
-    return {**salida, "listo": True, "cantidad": len(dato["ventas"]), "base": float(r["base"]),
+    return {**salida, "listo": True, "cantidad": len(dato["ventas"]), "base": float(r["base"]), "iva": suyo["iva"],
             "anticipo": round(sum(f["anticipo"] for f in filas), 2), "filas": filas, "avisos": avisos}
 
 
@@ -155,7 +175,8 @@ def traido(periodo: str, cliente_id: str) -> dict:
     suma = {k: round(sum(v[k] for v in ventas), 2) for k in ("neto", "iva", "otros", "total")}
     ruta = _original(periodo, cliente_id)
     hojas = vistas.original(dato.get("archivo", ""), ruta.read_bytes()) if ruta.exists() else []
-    return {"archivo": dato.get("archivo", ""), "cuando": dato["cuando"], "ventas": ventas, "totales": suma, "hojas": hojas}
+    return {"archivo": dato.get("archivo", ""), "cuando": dato["cuando"], "ventas": ventas, "totales": suma, "importes": importes(dato["ventas"]), "hojas": hojas,
+            "mono": calculo.es_monotributista({"categoria": almacen.cliente(cliente_id).get("categoria")})}
 
 
 def bloques(periodo: str, ids: list[str] | None = None) -> list[dict]:

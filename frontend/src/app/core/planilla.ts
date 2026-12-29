@@ -88,6 +88,8 @@ export class Planilla {
         return v === 0 ? '-' : Math.round(v).toLocaleString('es-AR');
       case 'coef':
         return v.toLocaleString('es-AR', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+      case 'grande':
+        return '$ ' + escribirNumero(v);
       case 'pesos':
         return v === 0 ? '$ -' : '$ ' + escribirNumero(v);
       case 'alic':
