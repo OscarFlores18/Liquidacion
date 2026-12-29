@@ -3977,6 +3977,7 @@ app-dos-hojas {
 .py-resta { color: #b91c1c; }
 .py-saldo.py-final { border-top: 2px solid var(--color-texto); font-weight: 800; }
 .py-final small { font-weight: 400; }
+.py-explica { margin: 8px 0 0; padding: 10px 12px; border-left: 4px solid #7c3aed; border-radius: 8px; background: #f4effd; font-size: 0.86rem; line-height: 1.45; }
 .py-saldo small { display: block; color: var(--color-tenue); }
 .py-saldo app-importe { width: 9.5rem; }
 .py-propuesta { display: grid; gap: 4px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--color-aviso-borde); border-left: 4px solid var(--color-aviso); border-radius: 10px; background: var(--color-aviso-suave); font-size: 0.86rem; }

@@ -295,6 +295,10 @@ def test_la_proyeccion_usa_el_saldo_de_arca_y_muestra_la_compensacion():
     assert renglon(r, "IVA Saldo a Favor de Libre Disponibilidad del Período Anterior") == -3999.5
     hoja = {f[0].value: f[3].value for f in openpyxl.load_workbook(io.BytesIO(api.get(f"{url}/excel").content)).active.iter_rows(max_col=4)}
     assert (hoja["Saldo a favor (Portal IVA)"], hoja["Se le restó (lo que debía de meses anteriores)"], hoja["Saldo a favor final (Cuentas Tributarias)"]) == (5100, -1100.5, 3999.5)
+    frases = ["Tenía $ 5.100,00 a favor, pero se usaron $ 1.100,50 para compensar deudas anteriores.", "Le quedan $ 3.999,50 a favor."]
+    assert r["arca"]["explicacion"] == frases and set(frases) <= set(hoja)
+    almacen.aplicar_iva_arca(p, {**datos, "disponible": 0.0, "compensado": 5100.0})
+    assert proyeccion.calcular(p)["arca"]["explicacion"][1] == "No le queda saldo a favor."
     # Sin poder mirar Cuentas Tributarias va lo declarado; lo escrito a mano le gana; el de otro mes no se usa.
     almacen.aplicar_iva_arca(p, {**datos, "disponible": None, "compensado": 0.0})
     assert proyeccion.calcular(p)["iva"]["libre_anterior"] == 5100

@@ -88,6 +88,7 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                   <div class="py-saldo"><span>Saldo a favor <small>Portal IVA</small></span><b>{{ d.arca!.libre | importe }}</b></div>
                   <div class="py-saldo"><span>Se le restó <small>Lo que debía de meses anteriores</small></span><b class="py-resta">−{{ d.arca!.compensado | importe }}</b></div>
                   <div class="py-saldo py-final"><span>Saldo a favor final <small>Cuentas Tributarias</small></span><b>{{ d.arca!.disponible ?? 0 | importe }}</b></div>
+                  <p class="py-explica">{{ d.arca!.explicacion.join(' ') }}</p>
                 </section>
               }
 

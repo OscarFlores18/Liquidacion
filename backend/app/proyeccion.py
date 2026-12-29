@@ -167,7 +167,16 @@ def _de_arca(liq: dict) -> dict | None:
     a = liq.get("iva_arca")
     if not a or a["periodo"] != mes_anterior(liq["periodo"]):
         return None
-    return {**a, "saldo_tecnico": a["tecnico"], "saldo_libre": a["libre"] if a["disponible"] is None else a["disponible"]}
+    return {**a, "saldo_tecnico": a["tecnico"], "saldo_libre": a["libre"] if a["disponible"] is None else a["disponible"], "explicacion": _explicacion(a)}
+
+
+def _explicacion(a: dict) -> list[str]:
+    """La compensación, en palabras. «Deudas anteriores» y no «IVA»: el saldo de libre disponibilidad también paga otros impuestos."""
+    if not a["compensado"]:
+        return []
+    antes, usado, queda = (calculo.pesos(calculo.dec(a[k])) for k in ("libre", "compensado", "disponible"))
+    return [f"Tenía {antes} a favor, pero se usaron {usado} para compensar deudas anteriores.",
+            f"Le quedan {queda} a favor." if a["disponible"] else "No le queda saldo a favor."]
 
 
 def _previo(liq: dict) -> dict | None:
@@ -266,6 +275,8 @@ def _hoja(liq: dict, p: dict) -> borrador.Hoja:
             h.poner(f"A{g}", rotulo, "yfila", hasta=f"C{g}")
             h.poner(f"D{g}", float(importe), "yfila", "dos")
             h.altos[g] = 21
+        for g, frase in enumerate(a["explicacion"], start=g + 1):
+            h.poner(f"A{g}", frase, "ynota", hasta=f"D{g}")
         f = g
     h.poner(f"A{f + 2}", "Es una estimación con lo registrado hasta esa fecha. Puede cambiar al cerrar el mes.", "ynota", hasta=f"D{f + 2}")
     if p["faltan"]:
