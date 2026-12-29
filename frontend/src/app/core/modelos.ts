@@ -220,7 +220,10 @@ export interface Proyeccion {
     explicacion: string[] } | null;
   iva: { debito: number; credito: number; a_pagar: number; tecnico_anterior: number; libre_anterior: number; retenciones: number; percepciones: number; compensaciones: number };
   a_favor: number;
-  /** Lo que Xubio trajo y no se pudo descontar. */
+  /** Lo que Xubio trajo sin decir de qué impuesto es: no se descontó. */
+  sin_impuesto: { fecha: string; nombre: string; numero: string; concepto: string; importe: number }[];
+  sin_impuesto_total: number;
+  /** Lo demás para mirar de lo que trajo Xubio. */
   avisos: string[];
   /** La hoja que se le manda al cliente, como sale en el Excel. */
   hoja: HojaPapel;

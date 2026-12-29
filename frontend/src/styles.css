@@ -3977,6 +3977,12 @@ app-dos-hojas {
 .py-resta { color: #b91c1c; }
 .py-saldo.py-final { border-top: 2px solid var(--color-texto); font-weight: 800; }
 .py-final small { font-weight: 400; }
+.py-sin { margin-top: 10px; overflow-x: auto; border: 1px solid var(--color-aviso-borde); border-radius: 8px; background: #fff; }
+.py-sin table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.py-sin th, .py-sin td { padding: 6px 12px; border-bottom: 1px solid var(--color-aviso-borde); text-align: left; }
+.py-sin :is(th, td):last-child { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.py-sin td:nth-child(3), .py-sin td:first-child { white-space: nowrap; }
+.py-sin tfoot :is(th, td) { border-bottom: 0; font-weight: 800; }
 .py-explica { margin: 8px 0 0; padding: 10px 12px; border-left: 4px solid #7c3aed; border-radius: 8px; background: #f4effd; font-size: 0.86rem; line-height: 1.45; }
 .py-saldo small { display: block; color: var(--color-tenue); }
 .py-saldo app-importe { width: 9.5rem; }

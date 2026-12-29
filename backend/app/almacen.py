@@ -251,7 +251,8 @@ def incorporar(liq: dict, nombre: str, lectura, original: str | None = None) -> 
         cantidad = len(getattr(lectura, clase)) if clase in ("ventas", "compras") else len(lectura.provincias) if clase == "ventas_provincia" \
             else sum(m["clase"] == clase for m in liq["movimientos"])
         liq["archivos"].append({"clase": clase, "nombre": nombre, "cantidad": cantidad, "cargado": ahora, "original": original})
-    liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] != nombre] + [{"archivo": nombre, "texto": t} for t in lectura.avisos]
+    liq["avisos"] = [a for a in liq["avisos"] if a["archivo"] != nombre] + [
+        {"archivo": nombre, "texto": t, **({"dato": lectura.sin_impuesto[t]} if t in lectura.sin_impuesto else {})} for t in lectura.avisos]
     return liq
 
 

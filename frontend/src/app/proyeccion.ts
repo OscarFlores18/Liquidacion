@@ -65,11 +65,22 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
           @if (d.faltan.length) { <div class="mf-aviso mf-aviso-alerta">Falta traer {{ d.faltan.join(', ') }}: el resultado no está completo.</div> }
           @else if (d.vieja) { <div class="mf-aviso mf-aviso-alerta">Lo de Xubio se trajo el {{ d.cargado.slice(0, 10) | fecha }}: lo registrado después no está. Traelo de nuevo para actualizarlo.</div> }
 
-          @if (d.avisos.length) {
-            <div class="mf-aviso mf-aviso-alerta"><strong>Hay algo en Xubio que no se descontó</strong>, porque no dice si es de IVA o de Ingresos Brutos:
-              <ul>@for (a of d.avisos; track $index) { <li>{{ a }}</li> }</ul>
-              Si es de IVA, corregí el concepto en Xubio y tocá «Actualizar datos».</div>
+          @if (d.sin_impuesto.length) {
+            <div class="mf-aviso mf-aviso-alerta">
+              <strong>Hay $ {{ d.sin_impuesto_total | importe }} en Xubio que no se descontaron</strong>, porque no dicen si son de IVA o de Ingresos Brutos.
+              Mirá qué percepción dice cada factura. Si es de IVA, corregí el concepto en Xubio y tocá «Actualizar datos».
+              <div class="py-sin">
+                <table>
+                  <thead><tr><th scope="col">Fecha</th><th scope="col">Proveedor</th><th scope="col">Factura</th><th scope="col">Concepto en Xubio</th><th scope="col">Importe</th></tr></thead>
+                  <tbody>
+                    @for (x of d.sin_impuesto; track $index) { <tr><td>{{ x.fecha | fecha }}</td><td>{{ x.nombre || 'Sin nombre' }}</td><td>{{ x.numero || 'Sin número' }}</td><td>{{ x.concepto }}</td><td>{{ x.importe | importe }}</td></tr> }
+                  </tbody>
+                  <tfoot><tr><th scope="row" colspan="4">Total ({{ d.sin_impuesto.length }})</th><td>{{ d.sin_impuesto_total | importe }}</td></tr></tfoot>
+                </table>
+              </div>
+            </div>
           }
+          @if (d.avisos.length) { <div class="mf-aviso mf-aviso-alerta"><strong>Para revisar en Xubio:</strong><ul>@for (a of d.avisos; track $index) { <li>{{ a }}</li> }</ul></div> }
           <div class="py-grilla">
             <div class="lq-columna">
               <section class="mf-panel" aria-labelledby="t-hasta">

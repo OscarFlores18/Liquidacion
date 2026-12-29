@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from openpyxl import Workbook
 
-from . import almacen, borrador, calculo, credenciales, descargas
+from . import almacen, borrador, calculo, credenciales, descargas, lectores
 from .periodos import mes_anterior
 
 IVA_ARCA = ("arca", "arca_sire")
@@ -94,8 +94,25 @@ def ver(p: dict) -> dict:
     r = calcular(p)
     return {**{k: p[k] for k in ("id", "cliente_id", "cliente", "cuit", "periodo")}, "saldo_tecnico": r["iva"]["tecnico_anterior"], "saldo_libre": r["iva"]["libre_anterior"],
             "sin_arca": not _entra_a_arca(p), **r,
-            "avisos": [a["texto"].removeprefix("Xubio: ") for a in p["avisos"]],
+            **_sin_descontar(p),
             "hoja": borrador.pintar([_hoja(p, r)])[0]}
+
+
+def _sin_descontar(p: dict) -> dict:
+    """Lo que trajo Xubio sin decir de qué impuesto es, de mayor a menor, y los demás avisos."""
+    avisos = p["avisos"]
+    if any("dato" not in a and "no se reconoció el concepto" in a["texto"] for a in avisos):
+        # De antes de guardar el proveedor y la factura: se sacan del informe original.
+        guardado = almacen.original(p, "xubio_retper")
+        try:
+            leido = lectores.leer(*guardado) if guardado else None
+        except ValueError:
+            leido = None
+        if leido:
+            avisos = [{"texto": t, **({"dato": leido.sin_impuesto[t]} if t in leido.sin_impuesto else {})} for t in leido.avisos]
+    datos = sorted((a["dato"] for a in avisos if "dato" in a), key=lambda d: -d["importe"])
+    return {"avisos": [a["texto"].removeprefix("Xubio: ") for a in avisos if "dato" not in a],
+            "sin_impuesto": datos, "sin_impuesto_total": round(sum(d["importe"] for d in datos), 2)}
 
 
 def lista() -> list[dict]:

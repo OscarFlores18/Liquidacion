@@ -100,13 +100,13 @@ def test_va_aparte_de_la_liquidacion():
 def test_arranca_del_saldo_de_xubio_salvo_que_se_elija_otro():
     crear("2026-10", tecnico=0, libre=0)  # Al mes anterior le falta ARCA: todavía no manda.
     p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
-    p["avisos"] = [{"archivo": "x", "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (5100.10)."}]
+    p["avisos"] = [{"archivo": "x", "texto": "Xubio: aviso inventado."}]
     almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
     almacen.guardar_liquidacion(p)
     url = f"/api/proyecciones/{p['id']}"
     r = api.get(url).json()
     assert (r["saldo_tecnico"], r["saldo_libre"]) == (150.25, 2500.75) and renglon(r, "IVA Saldo a Favor del período anterior") == -150.25
-    assert r["avisos"] == ["no se reconoció el concepto «Otras Percepciones» (5100.10)."]
+    assert r["avisos"] == ["aviso inventado."] and r["sin_impuesto"] == []
     api.put(url, json={"saldo_tecnico": 0, "saldo_libre": 0})
     p = almacen.liquidacion(p["id"])
     almacen.aplicar_saldos_iva(p, 150.25, 2500.75)
@@ -305,3 +305,28 @@ def test_la_proyeccion_usa_el_saldo_de_arca_y_muestra_la_compensacion():
     assert api.put(url, json={"saldo_libre": 10}).json()["saldo_de"] == "mano"
     almacen.aplicar_iva_arca(p, {**datos, "periodo": "2026-09"})
     assert proyeccion.calcular(p)["saldo_de"] == "liquidacion"
+
+
+def test_dice_de_que_factura_es_lo_que_no_se_desconto():
+    from app import lectores
+
+    libro = openpyxl.Workbook()
+    for f in (["Fecha", "Cuenta", "Concepto", "Comprobante", "Fecha Retención", "Comprobante Retención", "Organización", "CUIT", "Modo", "Base Imponible", "Importe"],
+              ["03/11/2026", "Otras Percepciones Sufridas", "Otras Percepciones", "A-1-10", "03/11/2026", None, "UNO SA", "30-50000001-5", "Sufrida", 1000, 60.5],
+              ["04/11/2026", "Otras Percepciones Sufridas", "Otras Percepciones", "A-1-11", "04/11/2026", None, "DOS SA", "30-50000001-5", "Sufrida", 90000, 5100.1],
+              ["05/11/2026", "Retención Cargas Sociales Sufrida", "Servicios Sociales", "X-1-12", "05/11/2026", "9", "TRES SA", "30-50000001-5", "Sufrida", 25, 0.25]):
+        libro.active.append(f)
+    crudo = io.BytesIO()
+    libro.save(crudo)
+    nombre = "Xubio - Informe de Retenciones y Percepciones.xlsx"
+    p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
+    a_pagar = proyeccion.calcular(p)["iva"]["a_pagar"] + 1200  # El informe nuevo reemplaza la percepción que había.
+    almacen.incorporar(p, nombre, lectores.leer(nombre, crudo.getvalue()), almacen.guardar_original(p, nombre, crudo.getvalue()))
+    esperado = [("2026-11-04", "DOS SA", "A-1-11", 5100.1), ("2026-11-03", "UNO SA", "A-1-10", 60.5)]
+    # También en una proyección hecha antes, que solo había guardado el concepto y el importe.
+    viejo = {**p, "avisos": [{"archivo": nombre, "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (60.50)."}]}
+    for doc in (p, viejo):
+        r = proyeccion.ver(doc)
+        assert [(x["fecha"], x["nombre"], x["numero"], x["importe"]) for x in r["sin_impuesto"]] == esperado
+        assert r["sin_impuesto_total"] == 5160.6 and r["avisos"] == []
+        assert r["iva"]["a_pagar"] == a_pagar  # Se avisa, pero no se descuenta.

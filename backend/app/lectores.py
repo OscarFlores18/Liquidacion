@@ -71,6 +71,8 @@ class Lectura:
     # Solo del FO 04-03: cliente, cuit, jurisdicciones, iva, transporte, vencimiento, periodo.
     papel: dict | None = None
     avisos: list[str] = field(default_factory=list)
+    # Los renglones de Xubio que no dicen de qué impuesto son, por el texto de su aviso.
+    sin_impuesto: dict[str, dict] = field(default_factory=dict)
     # El CUIT del contribuyente, cuando el archivo lo dice (ARBA lo pone en el nombre).
     titular: str = ""
 
@@ -82,6 +84,7 @@ class Lectura:
         self.provincias += otra.provincias
         self.sircar |= otra.sircar
         self.avisos += otra.avisos
+        self.sin_impuesto |= otra.sin_impuesto
         self.titular = self.titular or otra.titular
         self.papel = self.papel or otra.papel
 
@@ -443,13 +446,19 @@ def _leer_tabla(firma: str, filas: list[dict], salida: Lectura) -> None:
             if importe is None or not cuando or "sufrida" not in normalizar(f.get("modo")):
                 continue
             concepto = f"{f.get('cuenta') or ''} {f.get('concepto') or ''}"
-            if "ganancias" in normalizar(concepto):
+            if any(x in normalizar(concepto) for x in ("ganancias", "cargas sociales", "seguridad social")):
                 continue  # No es IVA ni Ingresos Brutos.
             impuesto, tipo = _jurisdiccion_xubio(str(f.get("concepto") or "")), _tipo(concepto)
             if "recaud" in normalizar(concepto) or "sircreb" in normalizar(concepto):
                 tipo = "recaudacion"
             if impuesto is None or tipo is None:
-                salida.avisos.append(f"Xubio: no se reconoció el concepto «{f.get('concepto')}» ({importe:.2f}).")
+                dato = {"fecha": cuando, "nombre": str(f.get("organizacion") or "").strip(), "numero": str(f.get("comprobante") or "").strip(),
+                        "concepto": str(f.get("concepto") or "").strip(), "importe": importe}
+                pesos = f"{importe:,.2f}".translate(str.maketrans(",.", ".,"))
+                aviso = (f"Xubio: no se reconoció el concepto «{dato['concepto']}» de {dato['nombre'] or 'un proveedor sin nombre'}, "
+                         f"comprobante {dato['numero'] or 'sin número'}, del {cuando[8:]}/{cuando[5:7]}/{cuando[:4]}: $ {pesos}.")
+                salida.avisos.append(aviso)
+                salida.sin_impuesto[aviso] = dato
                 continue
             salida.movimientos.append(_movimiento(
                 firma, tipo, impuesto, importe, origen="xubio", fecha_=cuando, cuit_=cuit(f.get("cuit")),
