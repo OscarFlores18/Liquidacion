@@ -137,7 +137,7 @@ def _portal_iva(page: Page, pedido: Pedido) -> bool:
 
 
 class _NoAbrio(FalloBot):
-    """Cuentas Tributarias no abrió una opción del menú: se vuelve a entrar."""
+    """Cuentas Tributarias, o una opción de su menú, no abrió: se vuelve a entrar desde el portal."""
 
 
 def _abrir_en_sct(hoja: Page, pedido: Pedido, opcion: str, marco: str) -> Frame:
@@ -167,13 +167,17 @@ def _elegido(hoja: Page) -> str:
     return hoja.locator(_CUIT_SCT).first.evaluate("e => e.selectedOptions[0].text.trim()")
 
 
-def _entrar_a_cuentas(page: Page, pedido: Pedido) -> Page:
-    """Abre Cuentas Tributarias y se asegura de estar en la empresa del cliente."""
-    pedido.paso(f"Abriendo {_SCT}")
-    hoja = _servicio(page, _SCT)
-    cuits = hoja.locator(_CUIT_SCT).first
-    if esperar_alguno(hoja, pedido, cuits) is None:
-        raise FalloBot("Cuentas Tributarias no terminó de abrir. Puede estar lento: probá de nuevo.")
+def _en_la_empresa(hoja: Page, pedido: Pedido) -> None:
+    """Espera a que abra Cuentas Tributarias y se asegura de estar en la empresa del cliente."""
+    cuits, ingreso = hoja.locator(_CUIT_SCT).first, hoja.locator("id=F1:username")
+    cual = esperar_alguno(hoja, pedido, cuits, ingreso, segundos=40)
+    if cual == 1:
+        # A veces ARCA pierde la sesión al pasar del portal al servicio. Se le da un momento por si solo está de paso.
+        cual = esperar_alguno(hoja, pedido, cuits, segundos=5)
+        if cual is None:
+            raise _NoAbrio("ARCA volvió a pedir la clave al abrir Cuentas Tributarias. Probá de nuevo en un rato.")
+    if cual is None:
+        raise _NoAbrio("Cuentas Tributarias no terminó de abrir. Puede estar lento: probá de nuevo.")
     if _elegido(hoja) != pedido.cuit:
         if pedido.cuit not in cuits.locator("option").evaluate_all("els => els.map(e => e.text.trim())"):
             raise FalloBot(f"El usuario de ARCA no tiene al CUIT {pedido.cuit} en Cuentas Tributarias. Revisá que tenga delegado el servicio.")
@@ -183,13 +187,14 @@ def _entrar_a_cuentas(page: Page, pedido: Pedido) -> Page:
         esperar_red(hoja)
     if _elegido(hoja) != pedido.cuit:
         raise FalloBot("Cuentas Tributarias no cambió a la empresa del cliente: no se leyó nada.")
-    return hoja
 
 
 def _abrir_opcion(page: Page, pedido: Pedido, opcion: str, marco: str) -> tuple[Page, Frame]:
     for intento in (1, 2, 3):
-        hoja = _entrar_a_cuentas(page, pedido)
+        pedido.paso(f"Abriendo {_SCT}")
+        hoja = _servicio(page, _SCT)
         try:
+            _en_la_empresa(hoja, pedido)
             return hoja, _abrir_en_sct(hoja, pedido, opcion, marco)
         except _NoAbrio:
             if intento == 3:

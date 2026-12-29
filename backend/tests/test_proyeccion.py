@@ -324,9 +324,49 @@ def test_dice_de_que_factura_es_lo_que_no_se_desconto():
     almacen.incorporar(p, nombre, lectores.leer(nombre, crudo.getvalue()), almacen.guardar_original(p, nombre, crudo.getvalue()))
     esperado = [("2026-11-04", "DOS SA", "A-1-11", 5100.1), ("2026-11-03", "UNO SA", "A-1-10", 60.5)]
     # También en una proyección hecha antes, que solo había guardado el concepto y el importe.
-    viejo = {**p, "avisos": [{"archivo": nombre, "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (60.50)."}]}
-    for doc in (p, viejo):
+    viejo = {**p, "avisos": [{"archivo": nombre, "texto": "Xubio: no se reconoció el concepto «Otras Percepciones» (60.50)."},
+                                {"archivo": "otro.xlsx", "texto": "Xubio: aviso de otro archivo."}]}
+    for doc, otros in ((p, []), (viejo, ["aviso de otro archivo."])):
         r = proyeccion.ver(doc)
         assert [(x["fecha"], x["nombre"], x["numero"], x["importe"]) for x in r["sin_impuesto"]] == esperado
-        assert r["sin_impuesto_total"] == 5160.6 and r["avisos"] == []
+        assert r["sin_impuesto_total"] == 5160.6 and r["avisos"] == otros
         assert r["iva"]["a_pagar"] == a_pagar  # Se avisa, pero no se descuenta.
+
+
+def test_si_arca_vuelve_a_pedir_la_clave_se_abre_de_nuevo(monkeypatch):
+    from app.bots import arca_iva
+    from app.bots.comun import FalloBot, Pedido
+
+    class Hoja:
+        def __init__(self, que):
+            self.que, self.cerrada = que, False
+
+        def close(self):
+            self.cerrada = True
+
+        def bring_to_front(self):
+            pass
+
+        def locator(self, _):
+            return self
+
+        first = property(lambda self: self)
+
+    def probar(*aperturas):
+        hojas = [Hoja(q) for q in aperturas]
+        cola = iter(hojas)
+        monkeypatch.setattr(arca_iva, "_servicio", lambda page, nombre: next(cola))
+        # Con dos opciones se mira si abrió o pide ingresar; con una, si el ingreso era solo de paso.
+        monkeypatch.setattr(arca_iva, "esperar_alguno", lambda hoja, pedido, *op, segundos=60: {"bien": 0, "ingreso": 1 if len(op) == 2 else None, "nada": None}[hoja.que])
+        monkeypatch.setattr(arca_iva, "_elegido", lambda hoja: "30712345671")
+        monkeypatch.setattr(arca_iva, "_abrir_en_sct", lambda hoja, *_: "marco")
+        pedido = Pedido(cliente="PRUEBA", cuit="30712345671", periodo="2026-11", usuario="u", clave="c")
+        try:
+            return arca_iva._abrir_opcion(Hoja("portal"), pedido, "Compensación", "compensaciones")[0] is hojas[-1], [h.cerrada for h in hojas]
+        except FalloBot as e:
+            return str(e), [h.cerrada for h in hojas]
+
+    assert probar("ingreso", "nada", "bien") == (True, [True, True, False])
+    # A la tercera se avisa, y la última queda abierta para la foto.
+    texto, cerradas = probar("ingreso", "ingreso", "ingreso")
+    assert "volvió a pedir la clave" in texto and cerradas == [True, True, False]

@@ -101,7 +101,8 @@ def ver(p: dict) -> dict:
 def _sin_descontar(p: dict) -> dict:
     """Lo que trajo Xubio sin decir de qué impuesto es, de mayor a menor, y los demás avisos."""
     avisos = p["avisos"]
-    if any("dato" not in a and "no se reconoció el concepto" in a["texto"] for a in avisos):
+    viejos = {a["archivo"] for a in avisos if "dato" not in a and "no se reconoció el concepto" in a["texto"]}
+    if viejos:
         # De antes de guardar el proveedor y la factura: se sacan del informe original.
         guardado = almacen.original(p, "xubio_retper")
         try:
@@ -109,7 +110,9 @@ def _sin_descontar(p: dict) -> dict:
         except ValueError:
             leido = None
         if leido:
-            avisos = [{"texto": t, **({"dato": leido.sin_impuesto[t]} if t in leido.sin_impuesto else {})} for t in leido.avisos]
+            # Los avisos de los demás archivos quedan como estaban.
+            avisos = [a for a in avisos if a["archivo"] not in viejos] + [
+                {"texto": t, **({"dato": leido.sin_impuesto[t]} if t in leido.sin_impuesto else {})} for t in leido.avisos]
     datos = sorted((a["dato"] for a in avisos if "dato" in a), key=lambda d: -d["importe"])
     return {"avisos": [a["texto"].removeprefix("Xubio: ") for a in avisos if "dato" not in a],
             "sin_impuesto": datos, "sin_impuesto_total": round(sum(d["importe"] for d in datos), 2)}
