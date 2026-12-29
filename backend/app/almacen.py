@@ -340,7 +340,7 @@ def aplicar_iva_arca(liq: dict, datos: dict) -> list[str]:
     liq["iva_arca"] = {**datos, "consultado": datetime.now().isoformat(timespec="seconds")}
     queda = datos["libre"] if datos["disponible"] is None else datos["disponible"]
     return [f"saldo de IVA de la declaración presentada: técnico {calculo.pesos(calculo.dec(datos['tecnico']))} y libre disponibilidad {calculo.pesos(calculo.dec(queda))}"
-            + (f" (se compensaron {calculo.pesos(calculo.dec(datos['compensado']))})" if datos["compensado"] else "")]
+            + (f" (se le restó {calculo.pesos(calculo.dec(datos['compensado']))})" if datos["compensado"] else "")]
 
 
 def faltan_del_padron(jurisdicciones: list[dict], padron: dict[int, tuple[str | None, str | None]], periodo: str) -> tuple[list[dict], list[dict]]:

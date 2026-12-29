@@ -82,13 +82,22 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                 </div>
               </section>
 
+              @if (d.arca?.compensado) {
+                <section class="mf-panel" aria-labelledby="t-comp">
+                  <h3 id="t-comp" class="py-titulo">Compensación de IVA de meses anteriores</h3>
+                  <div class="py-saldo"><span>Saldo a favor <small>Portal IVA</small></span><b>{{ d.arca!.libre | importe }}</b></div>
+                  <div class="py-saldo"><span>Se le restó <small>Lo que debía de meses anteriores</small></span><b class="py-resta">−{{ d.arca!.compensado | importe }}</b></div>
+                  <div class="py-saldo py-final"><span>Saldo a favor final <small>Cuentas Tributarias</small></span><b>{{ d.arca!.disponible ?? 0 | importe }}</b></div>
+                </section>
+              }
+
               <section class="mf-panel" aria-labelledby="t-saldos">
                 <h3 id="t-saldos" class="py-titulo">Saldo de IVA a favor del mes anterior</h3>
                 <div class="py-saldo"><span>1.º párrafo <small>Saldo técnico</small></span>
                   <app-importe etiqueta="Saldo técnico a favor del mes anterior" [valor]="d.saldo_tecnico" (cambio)="cambiar({ saldo_tecnico: $event })" /></div>
                 <div class="py-saldo"><span>2.º párrafo <small>Libre disponibilidad</small></span>
                   <app-importe etiqueta="Libre disponibilidad del mes anterior" [valor]="d.saldo_libre" (cambio)="cambiar({ saldo_libre: $event })" /></div>
-                @if (d.saldo_de === 'arca') { <p class="mf-ayuda">Sale de la declaración presentada en ARCA{{ d.arca?.compensado ? ', sin lo que ya se compensó' : '' }}.</p> }
+                @if (d.saldo_de === 'arca') { <p class="mf-ayuda">Sale de ARCA{{ d.arca?.compensado ? ': el 2.º párrafo es el saldo final de Cuentas Tributarias' : ', de la declaración presentada' }}.</p> }
                 @else if (d.saldo_de === 'liquidacion') { <p class="mf-ayuda">Es el cierre del mes anterior que liquidaste acá.</p> }
                 @else if (d.saldo_de === 'xubio') { <p class="mf-ayuda">Lo dice Xubio, y puede ser un saldo viejo: el mes anterior no está liquidado acá, o le faltan archivos. Revisalo.</p> }
                 @for (a of avisosSaldo(); track a.origen) {
@@ -102,24 +111,8 @@ import { Avisos, CampoImporte, guardarComo } from './core/ui';
                 }
               </section>
 
-              @if (d.arca; as a) {
-                @if (a.compensado) {
-                  <section class="mf-panel" aria-labelledby="t-comp">
-                    <h3 id="t-comp" class="py-titulo">Compensación de IVA de meses anteriores</h3>
-                    <div class="py-saldo"><span>Declaración de {{ a.periodo | periodo }}</span><b>{{ a.libre | importe }}</b></div>
-                    <div class="py-saldo"><span>Ya se compensó</span><b class="py-resta">−{{ a.compensado | importe }}</b></div>
-                    <div class="py-saldo"><span>Queda a favor</span><b>{{ a.disponible ?? 0 | importe }}</b></div>
-                    @if (a.detalle.length) {
-                      <details class="py-detalle"><summary>En qué se usó ({{ a.detalle.length }})</summary>
-                        @for (m of a.detalle; track m.transaccion) {
-                          <div class="py-saldo"><span>{{ m.intereses ? 'Intereses de ' : '' }}{{ m.impuesto }} {{ m.destino.length > 4 ? m.destino.slice(5) + '/' + m.destino.slice(0, 4) : m.destino }}
-                            <small>Con saldo de {{ m.origen.slice(5) }}/{{ m.origen.slice(0, 4) }}, el {{ m.fecha.split('-').reverse().join('/') }}</small></span><b>{{ m.importe | importe }}</b></div>
-                        }
-                      </details>
-                    } @else { <p class="mf-ayuda">ARCA no mostró en qué se usó, o el detalle no coincide con el total.</p> }
-                  </section>
-                } @else if (a.disponible === null && a.libre) { <p class="mf-ayuda px-1">No se pudo mirar en Cuentas Tributarias si ese saldo ya se compensó.</p> }
-              } @else if (d.sin_arca) { <p class="mf-ayuda px-1">Para tomar el saldo de la declaración presentada falta la clave de ARCA del cliente: se carga en Clientes.</p> }
+              @if (d.arca && d.arca.disponible === null && d.arca.libre) { <p class="mf-ayuda px-1">No se pudo mirar en Cuentas Tributarias si a ese saldo se le restó algo.</p> }
+              @else if (!d.arca && d.sin_arca) { <p class="mf-ayuda px-1">Para tomar el saldo de la declaración presentada falta la clave de ARCA del cliente: se carga en Clientes.</p> }
             </div>
 
             <section class="mf-panel py-previa" aria-labelledby="t-previa">

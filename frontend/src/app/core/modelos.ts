@@ -214,9 +214,8 @@ export interface Proyeccion {
   saldo_libre: number;
   /** Falta la clave de ARCA, de donde sale el saldo de IVA de la declaración presentada. */
   sin_arca: boolean;
-  /** La declaración de IVA del mes anterior y lo que se compensó de su saldo. «disponible» es null si no se pudo mirar. */
-  arca: { periodo: string; presentada: string; tecnico: number; libre: number; disponible: number | null; compensado: number;
-    detalle: { transaccion: string; fecha: string; origen: string; impuesto: string; destino: string; intereses: boolean; importe: number }[] } | null;
+  /** La declaración de IVA del mes anterior y lo que se le restó por deudas de otros meses. «disponible» es el saldo final: null si no se pudo mirar. */
+  arca: { periodo: string; presentada: string; tecnico: number; libre: number; disponible: number | null; compensado: number } | null;
   iva: { debito: number; credito: number; a_pagar: number; tecnico_anterior: number; libre_anterior: number; retenciones: number; percepciones: number; compensaciones: number };
   a_favor: number;
   /** Lo que Xubio trajo y no se pudo descontar. */

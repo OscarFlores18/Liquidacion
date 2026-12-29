@@ -30,7 +30,7 @@ function faltantes(c: Cliente): string[] {
   return falta;
 }
 
-/** Las dos letras del redondel: «M&M COMEX CONSULTING» es MC. */
+/** Las dos letras del redondel: «EMPRESA INVENTADA» es EI. */
 const iniciales = (nombre: string) => nombre.split(/\s+/).filter((p) => p.length > 1).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
 
 /** Siempre el mismo color para el mismo cliente. */

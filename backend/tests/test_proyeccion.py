@@ -249,11 +249,6 @@ DECLARACION = [["Total del débito fiscal del período", "$ 1.000,00"], ["Total 
                ["Saldo de libre disponibilidad a favor del contribuyente del período", "$ 5.100,00"]]
 
 
-def compensacion(numero, importe, impuesto="30 - IVA", dia="18/12/2026", estado="REGISTRADO", sub="19 - DECLARACIÓN JURADA"):
-    return ["CONTRIBUYENTE", numero, "1151", dia, "0", impuesto, "19 - DECLARACIÓN JURADA", "19 - DECLARACIÓN JURADA", "0", "20261000", "0",
-            "30-71234567-1", "30 - IVA", "19 - DECLARACIÓN JURADA", sub, "0", "20260800", importe, estado, ""]
-
-
 def test_lee_los_saldos_de_la_declaracion():
     from app.bots.arca_iva import leer_declaracion
     from app.bots.comun import FalloBot
@@ -267,18 +262,13 @@ def test_lee_los_saldos_de_la_declaracion():
             leer_declaracion(incompleta)
 
 
-def test_la_compensacion_es_lo_declarado_menos_lo_que_queda():
-    from app.bots.arca_iva import comparar, leer_compensaciones
+def test_lo_que_se_le_resto_es_lo_declarado_menos_el_saldo_final():
+    from app.bots.arca_iva import comparar
     declaracion = {"periodo": "2026-11", "presentada": "2026-12-18", "tecnico": 0.0, "libre": 5100.0}
-    filas = [["Usuario", "Transacción"], compensacion("1", "$ 1.000,00"), compensacion("2", "$ 100,50", sub="51 - INTERESES RESARCITORIOS"),
-             compensacion("3", "$ 9,00", dia="11/05/2026"), compensacion("4", "$ 7,00", impuesto="10 - GANANCIAS SOCIEDADES"), compensacion("5", "$ 5,00", estado="ANULADO")]
-    movimientos = leer_compensaciones(filas)
-    r = comparar(declaracion, 3999.5, movimientos)
-    assert (r["disponible"], r["compensado"]) == (3999.5, 1100.5)
-    assert [(m["transaccion"], m["origen"], m["destino"], m["intereses"], m["importe"]) for m in r["detalle"]] == [("1", "2026-10", "2026-08", False, 1000), ("2", "2026-10", "2026-08", True, 100.5)]
-    assert comparar(declaracion, 3000, movimientos)["detalle"] == []  # No explica la diferencia: no se muestra.
-    assert comparar(declaracion, 5100, movimientos)["compensado"] == 0
-    assert comparar(declaracion, 6000, movimientos)["disponible"] is None  # Más de lo declarado: no se usa.
+    assert comparar(declaracion, 3999.5) == {**declaracion, "disponible": 3999.5, "compensado": 1100.5}
+    assert comparar(declaracion, 0.0)["compensado"] == 5100
+    assert comparar(declaracion, 5100)["compensado"] == 0
+    assert comparar(declaracion, 6000)["disponible"] is None  # Más de lo declarado: no se usa.
 
 
 def test_el_saldo_disponible_tiene_que_sumar_el_total():
@@ -297,14 +287,14 @@ def test_la_proyeccion_usa_el_saldo_de_arca_y_muestra_la_compensacion():
     almacen.guardar_liquidacion(octubre)
     p = almacen.liquidacion(abrir(crear("2026-11", tecnico=0, libre=0))["id"])
     url = f"/api/proyecciones/{p['id']}"
-    datos = {"periodo": "2026-10", "presentada": "2026-11-18", "tecnico": 0.0, "libre": 5100.0, "disponible": 3999.5, "compensado": 1100.5, "detalle": []}
+    datos = {"periodo": "2026-10", "presentada": "2026-11-18", "tecnico": 0.0, "libre": 5100.0, "disponible": 3999.5, "compensado": 1100.5}
     almacen.aplicar_iva_arca(p, datos)
     almacen.guardar_liquidacion(p)
     r = api.get(url).json()
     assert (r["saldo_tecnico"], r["saldo_libre"], r["saldo_de"]) == (0, 3999.5, "arca") and r["arca"]["compensado"] == 1100.5
     assert renglon(r, "IVA Saldo a Favor de Libre Disponibilidad del Período Anterior") == -3999.5
     hoja = {f[0].value: f[3].value for f in openpyxl.load_workbook(io.BytesIO(api.get(f"{url}/excel").content)).active.iter_rows(max_col=4)}
-    assert (hoja["Saldo a favor en la declaración de 10/2026"], hoja["Compensado en Cuentas Tributarias"], hoja["Saldo a favor disponible"]) == (5100, -1100.5, 3999.5)
+    assert (hoja["Saldo a favor (Portal IVA)"], hoja["Se le restó (lo que debía de meses anteriores)"], hoja["Saldo a favor final (Cuentas Tributarias)"]) == (5100, -1100.5, 3999.5)
     # Sin poder mirar Cuentas Tributarias va lo declarado; lo escrito a mano le gana; el de otro mes no se usa.
     almacen.aplicar_iva_arca(p, {**datos, "disponible": None, "compensado": 0.0})
     assert proyeccion.calcular(p)["iva"]["libre_anterior"] == 5100

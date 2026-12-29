@@ -258,12 +258,11 @@ def _hoja(liq: dict, p: dict) -> borrador.Hoja:
     a = p["arca"]
     if a and a["compensado"] and p["saldo_de"] == "arca":
         # Por qué el saldo anterior es menor que el de la declaración.
-        mes = _mes(a["periodo"])
         h.poner(f"A{f + 2}", "Compensación de IVA de meses anteriores", "ycab", hasta=f"C{f + 2}")
         h.poner(f"D{f + 2}", "Importe", "ycabd")
         h.altos[f + 2] = 20
-        for g, (rotulo, importe) in enumerate(((f"Saldo a favor en la declaración de {mes}", a["libre"]), ("Compensado en Cuentas Tributarias", -a["compensado"]),
-                                               ("Saldo a favor disponible", a["disponible"])), start=f + 3):
+        for g, (rotulo, importe) in enumerate((("Saldo a favor (Portal IVA)", a["libre"]), ("Se le restó (lo que debía de meses anteriores)", -a["compensado"]),
+                                               ("Saldo a favor final (Cuentas Tributarias)", a["disponible"])), start=f + 3):
             h.poner(f"A{g}", rotulo, "yfila", hasta=f"C{g}")
             h.poner(f"D{g}", float(importe), "yfila", "dos")
             h.altos[g] = 21
