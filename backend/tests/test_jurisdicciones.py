@@ -207,9 +207,41 @@ def test_provision_con_jurisdiccion_nueva():
     assert not b["listo"] and "Ventas por Provincia" in b["error"]
     provision.anotar("2026-10", cliente, provincias=leer("p.xlsx", por_provincia()).provincias)
     b = provision.bloque(almacen.cliente(cliente), "2026-10")
-    assert b["listo"] and not b["avisos"] and [f["base"] for f in b["filas"]] == [24000, 16000, 60000]
+    # 60.000 de Santa Fe van a su fila y 29.000 se reparten 60/40. Los 11.000 de Córdoba, donde no está, van a la que más vendió: Santa Fe.
+    assert b["listo"] and not b["altas"] and [f["base"] for f in b["filas"]] == [17400, 11600, 71000]
+    assert b["avisos"] == ["Se sumaron $ 11.000,00 a Santa Fe, la que más vendió, de provincias sin alta: Córdoba $ 11.000,00."]
     h = provision.hoja("2026-10", [b])
-    assert borrador.Calculadora([h]).valor(h.nombre, 6, 6) == pytest.approx(b["anticipo"]) == pytest.approx(720 + 240 + 2700)
+    assert borrador.Calculadora([h]).valor(h.nombre, 6, 6) == pytest.approx(b["anticipo"]) == pytest.approx(522 + 174 + 3195)
+
+
+@pytest.mark.parametrize("mendoza, alta", [(2000000.0, False), (15000000.0, False), (15000000.01, True)])
+def test_lo_vendido_donde_no_esta_de_alta_va_a_la_que_mas_vendio(mendoza, alta):
+    """Buenos Aires vendió más, y las demás provincias no están en la ficha."""
+    cliente = almacen.cliente(almacen.liquidacion(crear(JURISDICCIONES[:2]))["cliente_id"])
+    netos = {"Buenos Aires": 50000000.25, "Ciudad Autónoma de Buenos Aires": 40000000.10, "Cordoba": -100000.0, "Entre Ríos": 1000000.0,
+             "Mendoza": mendoza, "Santa Fe": 300000.40, "": 700000.30}
+    una = leer("v.xlsx", ventas()).ventas[0]
+    lista = [{**una, "numero": f"A-00001-{i:08}", "neto": {"21": n}, "no_gravado": 0.0} for i, n in enumerate(netos.values(), 1)]
+    provision.anotar("2026-10", cliente["id"], ventas=lista, archivo="v.xlsx", error="")
+    b = provision.bloque(cliente, "2026-10")
+    # Sin ese informe se calcula como siempre, por coeficiente, y se avisa.
+    assert b["listo"] and [f["base"] for f in b["filas"]] == [pytest.approx(b["base"] * k, abs=0.01) for k in (0.6, 0.4)]
+    assert "No se revisó" in b["altas"][0] and "Bajá de nuevo" in b["altas"][0]
+    provision.anotar("2026-10", cliente["id"], sin_provincias="Sin permiso.")
+    assert provision.bloque(cliente, "2026-10")["altas"][0].endswith("Sin permiso.")
+    provision.anotar("2026-10", cliente["id"], provincias=[{"clave": calculo.clave_comprobante(v["tipo"], v["numero"]), "provincia": p} for v, p in zip(lista, netos)])
+    b = provision.bloque(cliente, "2026-10")
+    otras = round(sum(netos.values()) - 90000000.35, 2)
+    caba, bsas = [f["base"] for f in b["filas"]]
+    assert caba == round(90000000.35 * 0.6, 2) and bsas == pytest.approx(90000000.35 * 0.4 + otras, abs=0.01)
+    assert caba + bsas == pytest.approx(b["base"], abs=0.01) and b["base"] == pytest.approx(sum(netos.values()))
+    assert any("a Buenos Aires, la que más vendió" in a and "Córdoba $ -100.000,00" in a for a in b["avisos"])
+    assert any("$ 700.000,30 en ventas sin provincia" in a for a in b["avisos"])
+    assert len(b["altas"]) == alta and all("Hablar con el cliente" in a and "en Mendoza" in a for a in b["altas"])
+    # El Excel, con sus fórmulas, da lo mismo que la pantalla.
+    h = provision.hoja("2026-10", [b])
+    c = borrador.Calculadora([h])
+    assert c.valor(h.nombre, 5, 4) == pytest.approx(b["base"], abs=0.02) and c.valor(h.nombre, 5, 6) == pytest.approx(b["anticipo"], abs=0.02)
 
 
 def test_el_excel_de_clientes_no_borra_la_marca_de_nueva():

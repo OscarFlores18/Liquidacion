@@ -328,6 +328,8 @@ export interface ProvisionCliente {
   id: string; cliente: string; cuit: string;
   /** Si ya están las ventas del mes bajadas de Xubio. */
   listo: boolean; bajado: string; error: string; cantidad: number; base: number; iva: number; anticipo: number; avisos: string[];
+  /** Lo más importante: vendió más de 15 millones donde no está dado de alta, o no se pudo revisar. */
+  altas: string[];
   filas: { codigo: number; coeficiente: number; alicuota: number; ajuste_base: number; base: number; anticipo: number }[];
   /** Las cuentas del asiento: las de su empresa en Xubio, las elegidas y las recomendadas. */
   cuentas: CuentasAsiento;

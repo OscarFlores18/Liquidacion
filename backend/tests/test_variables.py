@@ -154,7 +154,8 @@ def test_la_provision_tambien_la_toma(monkeypatch):
     dato = {"ventas": leer("ventas.xlsx", ventas()).ventas, "provincias": leer("p.xlsx", por_provincia()).provincias}
     monkeypatch.setattr(provision, "bajados", lambda periodo: {ficha["id"]: dato})
     c = provision.bloque(ficha, "2026-10")
-    assert c["anticipo"] == 1800 + 1260 and "restó" in c["avisos"][0]
+    # 30.000 repartidos 60/40; los 70.000 de provincias donde no está van a CABA, la que más vendió.
+    assert c["anticipo"] == 88000 * 0.03 + 12000 * 0.035 * 0.9 and "restó" in c["avisos"][0]
 
 
 def test_rearmar_vuelve_a_la_ficha_y_deja_los_archivos():

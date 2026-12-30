@@ -243,8 +243,8 @@ def bajar_cuentas(pedido: Pedido, clientes: list[dict], al_terminar) -> None:
 def bajar_ventas(pedido: Pedido, clientes: list[dict], al_terminar, al_traer_cuentas=None) -> None:
     """Entra una vez y baja el Libro IVA Ventas del mes de cada cliente. Solo consulta.
 
-    `al_terminar(id, nombre, datos | None, error, provincias)`: sin datos y sin error es que no hubo ventas.
-    Si el cliente tiene una jurisdicción nueva también baja Ventas por Provincia.
+    `al_terminar(id, nombre, datos | None, error, provincias, motivo)`: sin datos y sin error es que no hubo ventas.
+    También baja Ventas por Provincia: dice si vendió donde no está dado de alta.
     Con `al_traer_cuentas(id, cuentas)`, de paso trae el plan de cuentas de la empresa, para el asiento.
     """
     with navegador(pedido) as page:
@@ -260,11 +260,17 @@ def bajar_ventas(pedido: Pedido, clientes: list[dict], al_terminar, al_traer_cue
                 xubio._libro(page, pedido, "Ventas")
                 if pedido.bajados:
                     nombre, datos = pedido.bajados[-1]
-                    if c.get("nuevas"):
+                    provincias, motivo = None, ""
+                    try:
                         xubio._ventas_por_provincia(page, pedido)
-                        al_terminar(c["id"], nombre, datos, "", pedido.bajados[-1])
-                    else:
-                        al_terminar(c["id"], nombre, datos, "")
+                        provincias = pedido.bajados[-1]
+                    except Exception as e:  # noqa: BLE001 - las ventas quedan igual y la pantalla avisa lo que falta
+                        if type(e).__name__ == "Cancelado" or ventana_cerrada(e):
+                            raise
+                        pedido.paso(f"{pedido.cliente}: no se pudo bajar Ventas por Provincia")
+                        motivo = ("Tu usuario de Xubio no tiene permiso para ver Ventas por Provincia de esta empresa: pedilo en Xubio y bajá de nuevo las ventas."
+                                  if "Acceso denegado" in str(e) else f"{explicar(e, pedido.ultimo_paso)} Bajá de nuevo las ventas de Xubio.")
+                    al_terminar(c["id"], nombre, datos, "", provincias, motivo)
                 else:
                     al_terminar(c["id"], "", None, "")
                 if al_traer_cuentas:

@@ -36,6 +36,10 @@ def parecido(a: str, b: str) -> float:
 
 # Las novedades de Xubio (las muestra Poptin) tapan toda la pantalla, unos segundos después de cargar.
 _CRUZ_NOVEDADES = ".poptin-popup .poptin-form-close-button:visible"
+# Cada cartel trae otra cruz y puede haber dos juntos: se esconden todos desde que carga la página.
+_SIN_CARTELES = """(() => { const s = new CSSStyleSheet();
+  s.replaceSync('.poptin-popup, .poptin-popup-background { display: none !important; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; })()"""
 
 
 def _cerrar_novedades(cruz: Locator) -> None:
@@ -63,6 +67,7 @@ def _cerrar_cartel(page: Page) -> None:
 
 def _entrar(page: Page, pedido: Pedido) -> None:
     pedido.paso("Entrando")
+    page.add_init_script(_SIN_CARTELES)
     # Aparece cuando quiere: Playwright lo cierra en el momento en que estorba, en cualquier paso.
     page.add_locator_handler(page.locator(_CRUZ_NOVEDADES).first, _cerrar_novedades, no_wait_after=True)
     ir(page, pedido, INGRESO)

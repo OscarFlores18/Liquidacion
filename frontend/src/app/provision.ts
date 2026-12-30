@@ -54,6 +54,7 @@ type Tarea = 'bajar' | 'cuentas' | 'probar' | 'subir';
                 } @else {
                   <span class="pv-estado">Sin bajar de Xubio</span>
                 }
+                @for (a of c.altas; track a) { <span class="pv-estado pv-estado-alta" role="alert">⚠ {{ a }}</span> }
                 @for (a of c.avisos; track a) { <span class="pv-estado pv-estado-aviso">{{ a }}</span> }
               </label>
               @if (c.listo) {

@@ -880,7 +880,7 @@ def test_la_hoja_sircreb_lleva_la_pantalla_de_sifere():
 def _con_ventas():
     """Un cliente cargado con las ventas del mes ya bajadas de Xubio (las de la liquidación de prueba)."""
     liq = almacen.liquidacion(importar()["id"])
-    provision.anotar(liq["periodo"], liq["cliente_id"], ventas=liq["comprobantes"]["ventas"], archivo="ventas.xlsx", error="")
+    provision.anotar(liq["periodo"], liq["cliente_id"], ventas=[{**v, "provincia": "Buenos Aires"} for v in liq["comprobantes"]["ventas"]], archivo="ventas.xlsx", error="")
     return liq
 
 
@@ -908,7 +908,7 @@ def test_provision_de_iibb_del_mes():
 def test_la_provision_toma_el_neto_de_las_tres_alicuotas_y_lo_exento():
     """Ni el IVA, ni las percepciones, ni el Total de Xubio entran en la base; el neto al 2,5 o 5 % se avisa."""
     liq = almacen.liquidacion(importar()["id"])
-    venta = {**liq["comprobantes"]["ventas"][0], "neto": {"21": 1000.0, "10.5": 200.0, "27": 100.0}, "iva": {"21": 210.0, "10.5": 21.0, "27": 27.0},
+    venta = {**liq["comprobantes"]["ventas"][0], "provincia": "Buenos Aires", "neto": {"21": 1000.0, "10.5": 200.0, "27": 100.0}, "iva": {"21": 210.0, "10.5": 21.0, "27": 27.0},
              "no_gravado": 50.0, "internos": 7.0, "percepcion_iibb": 30.0, "percepcion_iva": 0.0, "retencion_iva": 0.0, "total": 1645.0}
     nota = {**venta, "neto": {"21": -100.0}, "iva": {"21": -21.0}, "no_gravado": -10.0, "internos": 0.0, "percepcion_iibb": 0.0, "total": -131.0}
     cliente = almacen.cliente(liq["cliente_id"])
@@ -951,6 +951,7 @@ def test_el_bot_baja_las_ventas_y_quedan_guardadas(monkeypatch):
     def bajar_ventas(pedido, clientes, al_terminar, al_traer_cuentas):
         assert [c["id"] for c in clientes] == [liq["cliente_id"]]
         al_terminar(liq["cliente_id"], "Libro IVA Ventas.xlsx", b"x", "")
+        pedido.paso(f"{liq['cliente']}: trayendo las cuentas de Xubio")  # No lo saca de «terminado».
         al_traer_cuentas(liq["cliente_id"], [{"nombre": "Ingresos Brutos", "codigo": "4.1.3.14"}, {"nombre": "Provisión Ingresos Brutos", "codigo": "2.1.3.17"}])
 
     monkeypatch.setattr(provision_xubio.xubio_asiento, "bajar_ventas", bajar_ventas)

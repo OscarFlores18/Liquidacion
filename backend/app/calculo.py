@@ -264,9 +264,15 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     transporte = dec(liq.get("transporte", {}).get("base"))
     alicuota_transporte = dec(liq.get("transporte", {}).get("alicuota"))
     sin_coeficiente = set(nuevas(liq))
-    por_provincia = ventas_por_provincia(liq) if sin_coeficiente else {}
+    juntar = bool(liq.get("juntar_otras") and liq["jurisdicciones"] and hay_provincias(liq))
+    por_provincia = ventas_por_provincia(liq) if sin_coeficiente or juntar else {}
     propias = {c: redondear(por_provincia.get(JURISDICCIONES[c], CERO)) for c in sin_coeficiente}
-    general = base - sum(propias.values(), CERO)
+    # En la provisión, lo vendido donde el cliente no está dado de alta va entero a la jurisdicción que más vendió.
+    dadas = {int(j["codigo"]): dec(j.get("coeficiente")) for j in liq["jurisdicciones"]}
+    otras = {n: v for n, v in por_provincia.items() if v and codigo_provincia(n) not in dadas} if juntar else {}
+    mayor = max(dadas, key=lambda c: (por_provincia.get(JURISDICCIONES.get(c), CERO), dadas[c])) if otras else None
+    sumado = sum(otras.values(), CERO)
+    general = base - sum(propias.values(), CERO) - sumado
     filas = []
     for j in liq["jurisdicciones"]:
         codigo = int(j["codigo"])
@@ -275,6 +281,8 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
         # El transporte automotor tributa en CABA con otra alícuota: sale de la base general.
         base_transporte = redondear(transporte * coeficiente) if codigo == 901 else CERO
         imponible = propias[codigo] if codigo in propias else redondear(general * coeficiente) - base_transporte
+        if codigo == mayor:
+            imponible += redondear(sumado)
         neto = imponible + dec(j.get("ajuste_base"))
         impuesto = redondear(neto * alicuota / 100) + redondear(base_transporte * alicuota_transporte / 100)
         variables = _variables(codigo, j, impuesto, neto + base_transporte)
@@ -300,6 +308,7 @@ def _iibb(liq: dict, base: Decimal, creditos: dict) -> dict:
     completo = total["coeficiente"] == 1 or bool(filas) and len(propias) == len(filas) and not general
     return {"filas": filas, "total": total, "general": general, "reparto_ok": completo,
             "avisos_impuesto": [t for f in filas if (t := _explicar_variables(f))],
+            "otras": otras, "mayor": mayor, "sumado": redondear(sumado),
             "por_provincia": [{"nombre": n, "importe": v} for n, v in sorted(por_provincia.items(), key=lambda x: -x[1])]}
 
 
